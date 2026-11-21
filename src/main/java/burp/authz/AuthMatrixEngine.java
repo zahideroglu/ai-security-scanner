@@ -69,11 +69,20 @@ public class AuthMatrixEngine {
 
         // Filter endpoints by method safety.
         final List<IHttpRequestResponse> targets = new ArrayList<>();
+        int skippedSessionEnding = 0;
         for (IHttpRequestResponse e : endpoints) {
             try {
-                if (includeMutating || isSafeMethod(helpers.analyzeRequest(e).getMethod())) targets.add(e);
+                burp.IRequestInfo eri = helpers.analyzeRequest(e);
+                // Never replay a logout: one "GET /logout" in history, replayed once per role, killed every
+                // fresh session — for this matrix and for the access-control campaign sharing those sessions.
+                if (oracle.isSessionEndingPath(eri.getUrl().getPath())) { skippedSessionEnding++; continue; }
+                if (includeMutating || isSafeMethod(eri.getMethod())) targets.add(e);
             } catch (Exception ignore) {
             }
+        }
+        if (skippedSessionEnding > 0 && listener != null) {
+            listener.onStageProgress(DetectionStage.EXECUTE,
+                    skippedSessionEnding + " oturum-sonlandıran uç (logout vb.) matristen çıkarıldı.");
         }
 
         // Faz 2 / #7: keep each authed role fresh before testing. A dead session returns 401/login for

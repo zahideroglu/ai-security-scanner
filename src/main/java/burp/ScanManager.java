@@ -951,6 +951,8 @@ public class ScanManager {
     // shared mtester. Fewer logins = less WAF exposure ("min istek maks bulgu").
     private final Object loginMintLock = new Object();
     private volatile long lastLoginMintNanos = 0L;
+    private volatile int lastLoginMintAdded = -1;        // sessions the last mint produced (-1 = never ran)
+    private volatile int lastLoginMintProfilesSig = 0;   // which profile set that mint was for
     private static final long LOGIN_MINT_TTL_NANOS = 5L * 60 * 1_000_000_000L; // 5 min (gateway SessionKey ~20 min)
 
     /** The freshest session minted from a login profile (description marks it "login-profili"), or null. */
@@ -972,16 +974,30 @@ public class ScanManager {
             // Skip ONLY when minted recently AND the sessions are actually still present in the shared
             // mtester — otherwise (mtester cleared / new campaign) a stale timestamp would wrongly skip and
             // leave the auth matrix / BOLA with no identities.
-            if (lastLoginMintNanos != 0L && (System.nanoTime() - lastLoginMintNanos) < LOGIN_MINT_TTL_NANOS
-                    && mtester.hasLoginProfileSessions()) {
+            boolean recent = lastLoginMintNanos != 0L
+                    && (System.nanoTime() - lastLoginMintNanos) < LOGIN_MINT_TTL_NANOS;
+            int profilesSig = settings.getLoginProfilesJson().hashCode();
+            if (recent && mtester.hasLoginProfileSessions()) {
                 if (l != null) l.onStageProgress(burp.engine.DetectionStage.RECON,
                         "🔑 Login oturumları güncel — yeniden giriş atlandı (kampanyada tekrar login önlendi)");
                 return;
             }
+            // The last attempt FAILED for every profile and the profiles have not changed since: do not try
+            // again right away. Each campaign of a run calls this, so a wrong password / expired OTP was sent
+            // again and again — two more failed logins per profile per click, enough to lock an account.
+            if (recent && lastLoginMintAdded == 0 && profilesSig == lastLoginMintProfilesSig) {
+                if (l != null) l.onStageProgress(burp.engine.DetectionStage.RECON,
+                        "⚠ Login profilleri az önce başarısız oldu — hesap kilidi riskine karşı 5 dk içinde yeniden "
+                                + "denenmeyecek. Profili 'Login Profilleri → Test' ile düzeltin (profil değişince hemen denenir).");
+                return;
+            }
             lastLoginMintNanos = System.nanoTime(); // mark inside the lock so parallel hunts don't all mint
+            lastLoginMintProfilesSig = profilesSig;
             l.onStageProgress(burp.engine.DetectionStage.RECON,
                     profiles.size() + " login profili çalıştırılıyor (taze oturum)…");
-            int n = new burp.authz.LoginManager(callbacks, helpers, stdout, stderr).loginAll(profiles, mtester, l);
+            int n = new burp.authz.LoginManager(callbacks, helpers, stdout, stderr)
+                    .withLimiter(globalRateLimiter).loginAll(profiles, mtester, l);
+            lastLoginMintAdded = n;
             l.onStageProgress(burp.engine.DetectionStage.RECON, n + " taze oturum eklendi (login profillerinden)");
         }
     }

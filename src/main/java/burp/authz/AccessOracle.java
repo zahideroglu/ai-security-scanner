@@ -87,6 +87,15 @@ public class AccessOracle {
 
     public boolean isBenignPath(String path) { return path != null && BENIGN_PATH.matcher(path).find(); }
 
+    private static final Pattern SESSION_ENDING_PATH = Pattern.compile(
+            "(logout|log-?off|sign-?out|signout|kill-?session|end-?session|revoke)", Pattern.CASE_INSENSITIVE);
+
+    /** An endpoint that ENDS the caller's session. Replaying it under a role destroys that role's session
+     *  for everything that runs after it (and for the campaigns sharing the session), so it is never replayed. */
+    public boolean isSessionEndingPath(String path) {
+        return path != null && SESSION_ENDING_PATH.matcher(path).find();
+    }
+
     private static final int MAX_PER_TYPE = 25;
 
     /** Trust rank of a role by name: anonymous=0, basic user=1, editor/manager=2, admin=3. */

@@ -645,7 +645,7 @@ public class AIFalsePositiveFilter {
     /**
      * Parse AI response
      */
-    private ValidationResult parseAIResponse(JSONObject aiResponse) {
+    ValidationResult parseAIResponse(JSONObject aiResponse) {
         ValidationResult result = new ValidationResult();
 
         String content = extractContent(aiResponse);
@@ -665,6 +665,12 @@ public class AIFalsePositiveFilter {
         if (jsonStart >= 0 && jsonEnd > jsonStart) {
             try {
                 JSONObject analysis = new JSONObject(cleaned.substring(jsonStart, jsonEnd));
+                // A JSON object without any verdict member is NOT a verdict — e.g. the model wrote prose and
+                // quoted {"error":"denied"} from the response. It used to be read as "valid vulnerability"
+                // (every default was true). Leave it to the salvage / fail-closed path below.
+                if (!analysis.has("isValidVulnerability") && !analysis.has("is_vulnerable") && !analysis.has("res")) {
+                    throw new IllegalStateException("no verdict member");
+                }
                 // Prefer our schema; fall back to the AutorizePro-style {"res":"true|false|unknown"} contract.
                 result.isValidVulnerability = analysis.has("isValidVulnerability")
                         ? analysis.optBoolean("isValidVulnerability", true)

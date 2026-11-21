@@ -178,6 +178,12 @@ public class SessionHarvester {
      */
     public Validity checkValidity(DiscoveredRole dr, MultiSessionTester mtester) {
         try {
+            // A validity check must be free of side effects. When the only request seen for this identity is
+            // a write (POST/PUT/…), it is NOT replayed just to see whether the token still works — the
+            // session is reported UNKNOWN (kept, not dropped) instead.
+            if (!burp.scan.MethodPolicy.isSafeRead(helpers.analyzeRequest(dr.sample).getMethod())) {
+                return Validity.UNKNOWN;
+            }
             IHttpRequestResponse rr = mtester.replayAs(dr.sample, dr.session);
             byte[] resp = rr != null ? rr.getResponse() : null;
             if (resp == null) return Validity.UNKNOWN;                 // no response — target unreachable
