@@ -76,7 +76,9 @@ public class AuthMatrixEngine {
                 // Never replay a logout: one "GET /logout" in history, replayed once per role, killed every
                 // fresh session — for this matrix and for the access-control campaign sharing those sessions.
                 if (oracle.isSessionEndingPath(eri.getUrl().getPath())) { skippedSessionEnding++; continue; }
-                if (includeMutating || isSafeMethod(eri.getMethod())) targets.add(e);
+                // Same method rule as the other replay engines: safe reads always; POST/PUT/PATCH only with
+                // the test-environment consent; a DELETE is never replayed under another role.
+                if (burp.scan.MethodPolicy.crossOwnerReplayAllowed(eri.getMethod(), includeMutating)) targets.add(e);
             } catch (Exception ignore) {
             }
         }

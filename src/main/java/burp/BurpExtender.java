@@ -711,17 +711,27 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
     private void startEverything(IHttpRequestResponse seed) {
         if (!confirmSeedScope(seed)) return;
         final boolean aiOn = isAiConfigured();
-        int r = JOptionPane.showConfirmDialog(mainTabbedPane,
-                I18n.t("dialog.everything.intro") + "\n"
-                        + I18n.t("dialog.everything.line.thisreq")
-                            + (aiOn ? I18n.t("dialog.everything.line.thisreq.ai") : "") + ")\n"
-                        + I18n.t("dialog.everything.line.site") + "\n"
-                        + I18n.t("dialog.everything.line.authmatrix") + "\n"
-                        + (aiOn ? I18n.t("dialog.everything.line.ai") : "")
-                        + "\n" + I18n.t("dialog.everything.warning") + "\n\n" + I18n.t("dialog.common.proceed"),
+        final boolean heuristicOn = settingsManager.getSettings().isHeuristicScanEnabled();
+        // The confirmation lists exactly what this click will run under the current settings — it used to
+        // list a fixed set, including runs that would not happen and leaving out one that would.
+        StringBuilder plan = new StringBuilder(I18n.t("dialog.everything.intro")).append("\n");
+        if (heuristicOn) plan.append(I18n.t("dialog.everything.line.det")).append("\n");
+        else if (aiOn) plan.append(I18n.t("dialog.everything.line.sitehunt")).append("\n");
+        plan.append(I18n.t("dialog.everything.line.authmatrix")).append("\n");
+        plan.append(I18n.t("dialog.everything.line.aifw")).append("\n");
+        plan.append(I18n.t(aiOn ? "dialog.everything.line.access" : "dialog.everything.line.noai")).append("\n");
+        plan.append("\n").append(I18n.t("dialog.everything.warning"))
+            .append("\n\n").append(I18n.t("dialog.common.proceed"));
+        int r = JOptionPane.showConfirmDialog(mainTabbedPane, plan.toString(),
                 I18n.t("dialog.everything.title"), JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
         if (r != JOptionPane.YES_OPTION) {
             stdout.println("[*] Tam otomatik tarama iptal edildi.");
+            return;
+        }
+        // With the heuristic layer on, this campaign runs the deterministic engine, whose intrusive tests
+        // (brute force, file upload, active SSRF) need the same per-scan confirmation as every other entry.
+        if (heuristicOn && !confirmIntrusiveIfNeeded()) {
+            stdout.println("[*] Tam otomatik tarama iptal (agresif test onayı reddedildi)");
             return;
         }
 

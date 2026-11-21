@@ -103,7 +103,7 @@ This is a working research tool, not a measured product. What that means concret
 - 🎯 **AccessOracle** — each cell is `GRANTED / DENIED / ERROR`. Three violation rules: V1 an anonymous caller is granted a protected path; V2 a low-rank role is granted a privileged path; V3 two identities receive the *same* object that carries personal data (deterministic comparison, reported as needs-review — the matrix has no ownership information).
 - 📋 **Visual matrix tab** — colour-coded grid, CSV and HTML export.
 - 📂 **OpenAPI importer** — `burp/spec/OpenApiImporter` exists but is **not wired** to any UI action yet.
-- ⚠️ **Mutating-method consent** — POST/PUT/DELETE matrix replays ask for confirmation before sending.
+- ⚠️ **Mutating-method consent** — POST/PUT/PATCH matrix replays run only with the per-scan test-environment consent; a DELETE is never replayed.
 
 ### v2.0 — Report-reproduction probes
 - 🔬 **B01 Error Forcing** — triggers verbose server error pages to surface stack traces and framework banners.
@@ -229,7 +229,7 @@ Both modes fire automatically as part of **Hepsini Tara — Tam Otomatik** (when
 Right-click a request → AppSecHunter → (via Hepsini Tara — or previously via Sessions menu)
 ```
 
-> Read-only by default (GET/HEAD/OPTIONS). With the test-environment consent POST/PUT/PATCH replays are added; a DELETE is never replayed by the cross-owner or id-swap engines.
+> Read-only by default (GET/HEAD/OPTIONS). With the test-environment consent POST/PUT/PATCH replays are added; a DELETE is never replayed by the matrix, cross-owner or id-swap engines.
 
 ---
 
