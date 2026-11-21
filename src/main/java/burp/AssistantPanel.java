@@ -482,6 +482,7 @@ public class AssistantPanel extends JPanel {
             case QUEUED:  return I18n.t("copilot.oppStatus.queued");
             case RUNNING: return I18n.t("copilot.oppStatus.running");
             case DONE:    return I18n.t("copilot.oppStatus.done");
+            case SKIPPED: return I18n.t("copilot.oppStatus.skipped");
             case IGNORED: return I18n.t("copilot.oppStatus.ignored");
             default:      return I18n.t("copilot.oppStatus.new");
         }

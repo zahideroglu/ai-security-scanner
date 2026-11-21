@@ -650,6 +650,7 @@ public final class I18n {
         put("copilot.oppStatus.queued", "kuyrukta", "queued");
         put("copilot.oppStatus.running", "çalışıyor", "running");
         put("copilot.oppStatus.done", "bitti", "done");
+        put("copilot.oppStatus.skipped", "atlandı (test edilmedi)", "skipped (not tested)");
         put("copilot.oppStatus.ignored", "yoksayıldı", "ignored");
         put("copilot.oppStatus.new", "yeni", "new");
         put("copilot.hunt.pause", "⏸ Avlamayı Durdur", "⏸ Pause Hunting");

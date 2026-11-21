@@ -115,6 +115,7 @@ public class ActiveScanEngine {
         java.util.List<String> summary = new java.util.ArrayList<>();
         try {
             for (ScanModule m : modules) {
+                if (burp.engine.RunControl.stopped(listener)) break; // Stop pressed / extension unloading
                 if (onlyModules != null && !onlyModules.contains(m.id())) {
                     continue; // outside this run's module set
                 }

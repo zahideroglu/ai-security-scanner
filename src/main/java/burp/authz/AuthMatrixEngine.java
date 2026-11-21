@@ -129,7 +129,7 @@ public class AuthMatrixEngine {
 
     /** True once the user hit the run's Stop button (same pattern the site/agentic engines use). */
     private static boolean isAborted(StageListener l) {
-        return (l instanceof burp.DetectionRunView) && ((burp.DetectionRunView) l).isAborted();
+        return burp.engine.RunControl.stopped(l);
     }
 
     private AuthMatrix.Row buildRow(IHttpRequestResponse ep, List<UserSession> roles) {

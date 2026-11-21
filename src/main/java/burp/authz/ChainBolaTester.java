@@ -135,6 +135,7 @@ public class ChainBolaTester {
         Set<String> chainSeen = new LinkedHashSet<>();
         int chains = 0;
         for (Inject c : consumers) {
+            if (burp.engine.RunControl.stopped(l)) break;           // Stop pressed / extension unloading
             if (chains >= MAX_CHAINS) {
                 if (l != null) l.onStageProgress(DetectionStage.EXECUTE,
                         "Zincir-BOLA sınırı (" + MAX_CHAINS + ") — kalanlar atlandı");
@@ -332,7 +333,7 @@ public class ChainBolaTester {
         for (Map.Entry<String, List<IHttpRequestResponse>> e : producerEps.entrySet()) {
             String name = e.getKey();
             for (IHttpRequestResponse p : e.getValue()) {
-                if (ran >= MAX_LIVE_PRODUCERS) return;
+                if (ran >= MAX_LIVE_PRODUCERS || burp.engine.RunControl.stopped(l)) return;
                 // A live producer is re-sent as-is: safe reads always; a create/POST producer only with the
                 // test-environment consent; PUT/PATCH/DELETE never.
                 if (!burp.scan.MethodPolicy.idSwapAllowed(methodOf(p), includeMutating)) continue;

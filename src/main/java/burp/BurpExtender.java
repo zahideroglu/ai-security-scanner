@@ -362,7 +362,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
      * the background hunter / copilot, so it is NEVER recreated — only re-localized in place (active
      * runs survive). The other four tabs mix plain {@code I18n.t(...)} literals the relocalize walker
      * can't reach, so they are disposed (timers) and rebuilt fresh in the new language, re-wired
-     * exactly as in {@link #createUI()}. Findings reload from the DB; copilot/matrix views reset.
+     * exactly as in {@link #createUI()}. Findings are carried over to the new panel; copilot/matrix views reset.
      */
     private void applyLanguage() {
         SwingUtilities.invokeLater(() -> {
@@ -377,9 +377,11 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             final int selected = mainTabbedPane.getSelectedIndex();
 
             // Findings (tab 1) — dispose old timer, rebuild, re-register as the global sink.
-            if (globalFindingsPanel != null) globalFindingsPanel.cleanup();
+            FindingsPanel previousFindings = globalFindingsPanel;
+            if (previousFindings != null) previousFindings.cleanup();
             globalFindingsPanel = new FindingsPanel(callbacks, helpers, databaseManager);
             globalFindingsPanel.setAiClient(aiClient);
+            globalFindingsPanel.adoptFrom(previousFindings); // keep the engagement's findings on screen
             scanManager.setFindingsPanel(globalFindingsPanel);
             mainTabbedPane.setComponentAt(1, globalFindingsPanel);
 
@@ -808,6 +810,9 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
      */
     private void applyAmbientToggles() {
         Settings s = settingsManager.getSettings();
+        // Rate limits apply to the RUNNING limiter at once (they used to take effect only after a reload,
+        // so lowering "max requests/min" mid-engagement did nothing).
+        if (scanManager != null) scanManager.applyRateSettings(s);
         if (passiveTriage != null) {
             passiveTriage.setMinScore(s.getAmbientMinScore());
         }
@@ -1026,6 +1031,10 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             PrintWriter err = stderr != null ? stderr : new PrintWriter(System.err, true);
 
             out.println("[*] AppSecHunter is unloading...");
+
+            // Tell every running scan to stop at its next check. Unloading used to stop only the ambient
+            // hunter; campaign threads kept sending requests after the extension was gone.
+            burp.engine.RunControl.stopAll();
 
             // Stop ambient hunter + triage worker
             if (backgroundHunter != null) {

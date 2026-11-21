@@ -108,6 +108,7 @@ public class ScenarioAccessTester {
             UserSession aSess = byName.get(attacker);
             if (aSess == null) continue;
             for (AccessModel.OwnedObject victim : model.objectsNotOwnedBy(attacker)) {
+                if (burp.engine.RunControl.stopped(l)) break outer; // Stop pressed / extension unloading
                 if (tests >= MAX_TESTS) {
                     if (l != null) l.onStageProgress(DetectionStage.EXECUTE,
                             "BOLA testi sınırı (" + MAX_TESTS + ") — kalanlar atlandı");

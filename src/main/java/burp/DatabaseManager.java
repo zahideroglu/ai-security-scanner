@@ -218,39 +218,26 @@ public class DatabaseManager {
     }
 
     /**
-     * Save finding with request and response data
+     * Save finding with request and response data. Same INSERT as {@link #saveFindingReturningId}; the row
+     * id is stored on the finding so a later manual "false positive" mark can be persisted against it.
      */
     public void saveFinding(String tabId, Finding finding, String request, String response) throws SQLException {
-        String sql = "INSERT INTO findings (tab_id, type, severity, confidence, " +
-                    "description, evidence, exploitation, remediation, url, request, response) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-
-        PreparedStatement stmt = connection.prepareStatement(sql);
-        stmt.setString(1, tabId);
-        stmt.setString(2, finding.getType());
-        stmt.setString(3, finding.getSeverity());
-        stmt.setDouble(4, finding.getConfidence());
-        stmt.setString(5, finding.getDescription());
-        stmt.setString(6, finding.getEvidence());
-        stmt.setString(7, finding.getExploitation());
-        stmt.setString(8, finding.getRemediation());
-        stmt.setString(9, finding.getAffectedUrl());
-        stmt.setString(10, truncate(request, 50000)); // Truncate large requests
-        stmt.setString(11, truncate(response, 50000)); // Truncate large responses
-
-        stmt.executeUpdate();
-        stmt.close();
+        int id = saveFindingReturningId(tabId, finding, request, response);
+        if (id > 0) finding.setDbId(id);
     }
-    
+
     /**
      * Save to the findings table and return the generated row id (-1 on failure).
      * Unifies the store that getRecentFindings/getRecentFalsePositives (and thus the
      * RAG + learning loop) read from, and gives the UI an id to mark FP against.
      */
     public int saveFindingReturningId(String tabId, Finding finding, String request, String response) {
+        // is_false_positive is written from the finding. It used to be left at its default (0), so a finding
+        // the AI had REFUTED was stored as a true positive — and then fed back to the AI as "previously
+        // confirmed" (RAG) and counted as a confirmation by the learning loop.
         String sql = "INSERT INTO findings (tab_id, type, severity, confidence, " +
-                    "description, evidence, exploitation, remediation, url, request, response) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                    "description, evidence, exploitation, remediation, url, request, response, is_false_positive) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement stmt = connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             stmt.setString(1, tabId);
             stmt.setString(2, finding.getType());
@@ -263,6 +250,7 @@ public class DatabaseManager {
             stmt.setString(9, finding.getAffectedUrl());
             stmt.setString(10, truncate(request, 50000));
             stmt.setString(11, truncate(response, 50000));
+            stmt.setInt(12, finding.isFalsePositive() ? 1 : 0);
             stmt.executeUpdate();
             try (ResultSet keys = stmt.getGeneratedKeys()) {
                 if (keys.next()) return keys.getInt(1);

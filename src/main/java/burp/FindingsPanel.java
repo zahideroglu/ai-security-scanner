@@ -810,7 +810,11 @@ public class FindingsPanel extends JPanel {
         String findingHash = Finding.isHostScopedType(finding.getType())
                 ? "SITEWIDE|" + Finding.hostOf(url) + "|" + finding.getType()
                         + "|" + Finding.evidenceSignature(finding.getEvidence())
-                : Finding.normalizeUrlForDedup(url) + "|" + finding.getType() + "|" + finding.getEffectiveSeverity();
+                // Per-URL: type + what the finding is ABOUT (a volatile-insensitive evidence signature), not
+                // its severity. Keyed on severity, a second finding on another parameter of the same URL was
+                // dropped (same type, same severity) while the SAME finding re-scored showed up twice.
+                : Finding.normalizeUrlForDedup(url) + "|" + finding.getType()
+                        + "|" + Finding.evidenceSignature(finding.getEvidence());
 
         // Check for duplicate (fast O(1) lookup)
         synchronized (findingHashes) {
@@ -844,8 +848,10 @@ public class FindingsPanel extends JPanel {
         SwingUtilities.invokeLater(() -> {
             tableModel.addRow(row);
 
-            // Only auto-select if not in bulk mode
-            if (!bulkAddMode) {
+            // Select the new row only when NOTHING is selected. Stealing the selection on every arrival meant
+            // "Send to Repeater" / "Generate PoC" / "False Positive" could act on a finding that had just
+            // appeared instead of the one the user was reading (constantly, with the background hunter on).
+            if (!bulkAddMode && findingsTable.getSelectedRow() < 0) {
                 int newRow = tableModel.getRowCount() - 1;
                 if (newRow >= 0) {
                     findingsTable.setRowSelectionInterval(newRow, newRow);
@@ -924,6 +930,30 @@ public class FindingsPanel extends JPanel {
             tableModel.setRowCount(0);
             updateCountLabel();
         });
+    }
+
+    /**
+     * Take over every finding (and its request/response) currently shown by {@code other}. Used when this
+     * panel replaces another one — a language switch rebuilds the tab, and the new panel started empty, so
+     * all findings of the engagement vanished from view.
+     */
+    public void adoptFrom(FindingsPanel other) {
+        if (other == null || other == this) return;
+        List<Finding> fs;
+        List<IHttpRequestResponse> rrs;
+        synchronized (other.findings) {
+            fs = new ArrayList<>(other.findings);
+            rrs = new ArrayList<>(other.requestResponses);
+        }
+        setBulkAddMode(true);
+        try {
+            for (int i = 0; i < fs.size(); i++) {
+                addFinding(fs.get(i), i < rrs.size() ? rrs.get(i) : null);
+            }
+        } finally {
+            setBulkAddMode(false);
+            SwingUtilities.invokeLater(this::updateCountLabel);
+        }
     }
 
     /**
@@ -1939,9 +1969,14 @@ public class FindingsPanel extends JPanel {
                     System.err.println("[FindingsPanel] markAsFalsePositive DB error: " + ex.getMessage());
                 }
             }
-            // Update table color or remove row
+            // Remove the row from the table AND from both backing lists. requestResponses is indexed by the
+            // same row number as findings; leaving it untrimmed shifted every later row onto the previous
+            // finding's request (wrong host in Repeater, wrong request in the detail pane and the PoC).
             tableModel.removeRow(selectedRow);
-            findings.remove(selectedRow);
+            synchronized (findings) {
+                findings.remove(selectedRow);
+                if (selectedRow < requestResponses.size()) requestResponses.remove(selectedRow);
+            }
 
             JOptionPane.showMessageDialog(this, I18n.t("findings.msg.markedFalsePositive"));
         }

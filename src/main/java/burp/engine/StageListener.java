@@ -33,6 +33,12 @@ public interface StageListener {
      */
     boolean awaitApproval(DetectionStage nextStage, StageResult lastResult);
 
+    /**
+     * True once the user stopped this run (Stop button, tab closed). Engines poll it between requests via
+     * {@link RunControl#stopped}. Default: a listener with no UI is never aborted on its own.
+     */
+    default boolean isAborted() { return false; }
+
     /** An individual active test is about to be sent (EXECUTE stage). */
     default void onTestStarted(String description, String location, String target, String payload) {}
 

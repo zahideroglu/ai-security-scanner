@@ -22,7 +22,9 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class Opportunity {
 
-    public enum Status { NEW, QUEUED, RUNNING, DONE, IGNORED }
+    /** DONE = actually tested. SKIPPED = looked at but NOT tested (read-only mode on a write endpoint,
+     *  AI-only mode on a signature-only endpoint, the AI never answered …) — it must not read as "clean". */
+    public enum Status { NEW, QUEUED, RUNNING, DONE, SKIPPED, IGNORED }
 
     private static final AtomicLong SEQ = new AtomicLong();
 

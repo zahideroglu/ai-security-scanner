@@ -785,6 +785,15 @@ public class ScanManager {
     }
 
     /** The single site-wide rate limiter; the background hunter shares this so total RPS stays bounded. */
+    /** Apply the current request-rate and WAF-breaker settings to the live limiter (called on Settings → Save). */
+    public void applyRateSettings(Settings s) {
+        if (s == null) return;
+        globalRateLimiter.reconfigure(s.getMaxRequestsPerMinute(), s.getMaxRequestsPerSecond());
+        globalRateLimiter.configureWaf(s.getWafDetectionThreshold(), s.getSlowModeDelayMs());
+        stdout.println("[Throttle] limits now " + s.getMaxRequestsPerMinute() + "/min, "
+                + s.getMaxRequestsPerSecond() + "/s");
+    }
+
     public burp.engine.SharedRateLimiter getGlobalRateLimiter() {
         return globalRateLimiter;
     }
@@ -875,12 +884,15 @@ public class ScanManager {
                                 aiReady() ? "AI her bulguda karar verdi" : "deterministik (AI yapılandırılmamış)"));
 
                 l.onStageStart(burp.engine.DetectionStage.REPORT);
+                // Only findings that were actually surfaced count (AI-refuted / suppressed ones do not).
+                List<Finding> surfacedFast = new ArrayList<>();
                 for (Finding f : findings) {
-                    reportFinding(message, f, "active-scan", "Fast Active Scan");
+                    if (reportFinding(message, f, "active-scan", "Fast Active Scan")) surfacedFast.add(f);
                 }
                 burp.engine.StageResult rep = burp.engine.StageResult.ok(
-                        burp.engine.DetectionStage.REPORT, "Raporlandı: " + findings.size());
-                rep.findings = findings;
+                        burp.engine.DetectionStage.REPORT,
+                        "Raporlandı: " + surfacedFast.size() + " / " + findings.size() + " aday");
+                rep.findings = surfacedFast;
                 l.onStageComplete(burp.engine.DetectionStage.REPORT, rep);
 
                 // For business-logic endpoints: generate AI-driven attack chains via WorkflowAnalyzer
@@ -888,6 +900,10 @@ public class ScanManager {
             } catch (Exception e) {
                 stderr.println("[✗] Fast active scan error: " + e.getMessage());
                 e.printStackTrace(stderr);
+                try {
+                    l.onStageComplete(burp.engine.DetectionStage.REPORT, burp.engine.StageResult.failed(
+                            burp.engine.DetectionStage.REPORT, "Hata: " + e.getMessage()));
+                } catch (Exception ignore) {}
             }
         }, "fast-active-scan");
         t.setDaemon(true);
@@ -917,6 +933,10 @@ public class ScanManager {
             } catch (Exception e) {
                 stderr.println("[✗] Auto auth matrix error: " + e.getMessage());
                 e.printStackTrace(stderr);
+                try {
+                    l.onStageComplete(burp.engine.DetectionStage.REPORT, burp.engine.StageResult.failed(
+                            burp.engine.DetectionStage.REPORT, "Hata: " + e.getMessage()));
+                } catch (Exception ignore) {}
             }
         }, "auto-auth-matrix");
         t.setDaemon(true);
@@ -1144,6 +1164,8 @@ public class ScanManager {
                 l.onStageStart(burp.engine.DetectionStage.EXECUTE);
                 java.util.Set<String> seen = new java.util.HashSet<>();
                 int real = 0, fp = 0;
+                // Everything this run actually SURFACED (not suppressed), for the end-of-run summary.
+                java.util.List<Finding> surfaced = new java.util.ArrayList<>();
 
                 // ALWAYS: endpoint-parameter → single-session IDOR across the HOST's id-bearing endpoints
                 // (the visible "IDOR testi: gizli 'X'" steps). The probing and the foreign-owner-token check are
@@ -1189,6 +1211,7 @@ public class ScanManager {
                     java.util.Set<String> epSeen = new java.util.HashSet<>();
                     int scanned = 0, skippedWrites = 0;
                     for (IHttpRequestResponse ep0 : idEndpoints) {
+                        if (burp.engine.RunControl.stopped(l)) break; // Stop pressed / extension unloading
                         if (scanned >= 40) break; // cap (each verify ~5-8 requests; throttle + WAF breaker apply)
                         String epKey;
                         try {
@@ -1212,7 +1235,10 @@ public class ScanManager {
                         scanned++;
                         Finding f = verifyIdorCandidate(ep, includeMutating);
                         // File the finding against the endpoint that was actually tested, not the campaign seed.
-                        if (f != null && reportFindingDeduped(ep, f, "scenario-bola", "Single-Session IDOR", seen)) real++;
+                        if (f != null && reportFindingDeduped(ep, f, "scenario-bola", "Single-Session IDOR", seen)) {
+                            real++;
+                            surfaced.add(f);
+                        }
                     }
                     l.onStageProgress(burp.engine.DetectionStage.EXECUTE,
                             scanned + " uç tarandı · " + real + " tek-oturum IDOR bulgusu"
@@ -1225,7 +1251,7 @@ public class ScanManager {
 
                 // ADDITIONALLY: cross-owner ground-truth BOLA when we have ≥2 identities AND shareable objects
                 // (replay each victim's object as every other identity; read + write-IDOR). The strong path.
-                if (model.roles.size() >= 2 && model.totalObjects() > 0) {
+                if (model.roles.size() >= 2 && model.totalObjects() > 0 && !burp.engine.RunControl.stopped(l)) {
                     burp.authz.ScenarioAccessTester tester = new burp.authz.ScenarioAccessTester(
                             callbacks, helpers, mtester, aiClient, globalRateLimiter, stdout, stderr);
                     // Which roles are known to be which account: two login profiles with different usernames
@@ -1242,7 +1268,7 @@ public class ScanManager {
                     int review = 0;
                     for (Finding f : findings) {
                         if (f.isFalsePositive()) fp++; else if (f.isNeedsReview()) review++; else real++;
-                        reportFindingDeduped(seed, f, "scenario-bola", "Ground-Truth BOLA", seen);
+                        if (reportFindingDeduped(seed, f, "scenario-bola", "Ground-Truth BOLA", seen)) surfaced.add(f);
                     }
                     l.onStageComplete(burp.engine.DetectionStage.EXECUTE,
                             burp.engine.StageResult.ok(burp.engine.DetectionStage.EXECUTE,
@@ -1261,7 +1287,7 @@ public class ScanManager {
                 // injected into a DIFFERENT endpoint as another identity. Reaches non-guessable-id BOLA
                 // (CustomerId/AccountNumber/IBAN/GUID) that single-step neighbour-walking cannot. Reuses the
                 // same sessions + ownership machinery; bounded + rate-limited. Read-only unless aggressive.
-                if (!sessions.isEmpty()) {
+                if (!sessions.isEmpty() && !burp.engine.RunControl.stopped(l)) {
                     try {
                         java.util.List<IHttpRequestResponse> chainTargets = new java.util.ArrayList<>();
                         chainTargets.add(seed);
@@ -1273,7 +1299,7 @@ public class ScanManager {
                                 callbacks, helpers, mtester, aiClient, globalRateLimiter, stdout, stderr);
                         for (Finding f : chain.run(chainTargets, sessions, host, includeMutating, l)) {
                             if (f.isFalsePositive()) fp++; else real++;
-                            reportFindingDeduped(seed, f, "chain-bola", "Chain BOLA", seen);
+                            if (reportFindingDeduped(seed, f, "chain-bola", "Chain BOLA", seen)) surfaced.add(f);
                         }
                     } catch (Exception ex) {
                         stderr.println("[✗] Chain BOLA error: " + ex.getMessage());
@@ -1283,24 +1309,33 @@ public class ScanManager {
                 // Merged agentic BOLA/BAC pass over the SAME ownership model (was a separate concurrent run
                 // that rebuilt harvest+validate+AccessModel). A separate logging listener keeps the agent's
                 // own stage lifecycle off this run's view; its findings still flow to the panel.
-                if (alsoAgentic) {
+                if (alsoAgentic && !burp.engine.RunControl.stopped(l)) {
                     l.onStageProgress(burp.engine.DetectionStage.EXECUTE,
                             "Agentic BOLA/BAC pass — aynı ownership modeli üzerinde (AI çok-adım/çapraz-sahip)…");
                     try {
+                        // The agent keeps its own stage lifecycle off this view, but it follows THIS run's
+                        // Stop button (a bare logging listener made it unstoppable).
                         runAgentPentestOverModel(seed, model, mtester, includeMutating,
-                                new burp.engine.LoggingStageListener(stdout));
+                                new burp.engine.LoggingStageListener(stdout, l));
                     } catch (Exception ex) {
                         stderr.println("[✗] Merged agentic pass error: " + ex.getMessage());
                     }
                 }
 
                 l.onStageStart(burp.engine.DetectionStage.REPORT);
-                l.onStageComplete(burp.engine.DetectionStage.REPORT,
-                        burp.engine.StageResult.ok(burp.engine.DetectionStage.REPORT,
-                                "Raporlandı: " + real + (fp > 0 ? " gerçek, " + fp + " FP" : "")));
+                burp.engine.StageResult rep = burp.engine.StageResult.ok(burp.engine.DetectionStage.REPORT,
+                        (burp.engine.RunControl.stopped(l) ? "Durduruldu — " : "")
+                                + "Raporlandı: " + surfaced.size() + (fp > 0 ? " · " + fp + " elendi" : ""));
+                rep.findings = surfaced; // the view's end-of-run summary reads this
+                l.onStageComplete(burp.engine.DetectionStage.REPORT, rep);
             } catch (Exception e) {
                 stderr.println("[✗] Scenario BOLA error: " + e.getMessage());
                 e.printStackTrace(stderr);
+                // Always close the run: without a REPORT the tab stayed "running" forever and could not be re-run.
+                try {
+                    l.onStageComplete(burp.engine.DetectionStage.REPORT, burp.engine.StageResult.failed(
+                            burp.engine.DetectionStage.REPORT, "Hata: " + e.getMessage()));
+                } catch (Exception ignore) {}
             }
         }, "scenario-bola");
         t.setDaemon(true);
@@ -1590,6 +1625,7 @@ public class ScanManager {
 
         java.util.Set<String> seen = new java.util.HashSet<>();
         l.onStageStart(burp.engine.DetectionStage.REPORT);
+        java.util.List<Finding> surfacedMatrix = new java.util.ArrayList<>();
         for (burp.authz.AuthMatrix.Violation v : matrix.violations) {
             Finding f = new Finding(v.type, v.severity, v.confidence, v.description,
                     v.url, v.evidence, burp.i18n.I18n.t("f.sm.authzmatrix.exp"), v.remediation);
@@ -1601,11 +1637,12 @@ public class ScanManager {
             } else {
                 aiJudge(f, fb); // V1/V2 tek-yanıt
             }
-            reportFindingDeduped(fb, f, "authz-matrix", "Authorization Matrix", seen);
+            if (reportFindingDeduped(fb, f, "authz-matrix", "Authorization Matrix", seen)) surfacedMatrix.add(f);
         }
-        l.onStageComplete(burp.engine.DetectionStage.REPORT,
-                burp.engine.StageResult.ok(burp.engine.DetectionStage.REPORT,
-                        "Raporlandı: " + matrix.violations.size()));
+        burp.engine.StageResult matrixRep = burp.engine.StageResult.ok(burp.engine.DetectionStage.REPORT,
+                "Raporlandı: " + surfacedMatrix.size() + " / " + matrix.violations.size() + " aday ihlal");
+        matrixRep.findings = surfacedMatrix; // the view's end-of-run summary reads this
+        l.onStageComplete(burp.engine.DetectionStage.REPORT, matrixRep);
         l.onStageProgress(burp.engine.DetectionStage.REPORT, "\n" + matrix.renderText());
         if (panel != null) panel.setMatrix(matrix);
 
@@ -1668,6 +1705,7 @@ public class ScanManager {
                     new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
 
             java.util.concurrent.atomic.AtomicInteger seedCounter = new java.util.concurrent.atomic.AtomicInteger();
+            final java.util.concurrent.atomic.AtomicInteger huntFound = new java.util.concurrent.atomic.AtomicInteger();
             try {
                 String host = helpers.analyzeRequest(seed).getUrl().getHost();
                 List<IHttpRequestResponse> targets = selectSiteTargets(seed, source);
@@ -1684,7 +1722,9 @@ public class ScanManager {
                     if (ui != null && ui.isAborted()) break;
                     final int s = seedCounter.getAndIncrement();
                     pool.submit(() -> {
-                        if (ui == null || !ui.isAborted()) orch.huntEndpoint(msg, s, ui);
+                        if (burp.engine.RunControl.stopped(ui)) return;
+                        List<Finding> fs = orch.huntEndpoint(msg, s, ui);
+                        if (fs != null) for (Finding f : fs) if (!shouldSuppress(f)) huntFound.incrementAndGet();
                     });
                     dispatched++;
                 }
@@ -1692,8 +1732,8 @@ public class ScanManager {
                 while (!pool.awaitTermination(500, TimeUnit.MILLISECONDS)) {
                     if (ui != null && ui.isAborted()) { pool.shutdownNow(); break; }
                 }
-                stdout.println("[site-hunt] done. dispatched=" + dispatched);
-                if (ui != null) ui.siteDone(0, ui.isAborted());
+                stdout.println("[site-hunt] done. dispatched=" + dispatched + " findings=" + huntFound.get());
+                if (ui != null) ui.siteDone(huntFound.get(), ui.isAborted());
             } catch (Exception e) {
                 stderr.println("[site-hunt] error: " + e.getMessage());
                 e.printStackTrace(stderr);
@@ -2170,7 +2210,12 @@ public class ScanManager {
                     finding.getAffectedUrl() != null ? finding.getAffectedUrl() : "");
 
             // Persist to the findings table too (RAG + FP store read from here) and capture the row id.
-            try {
+            // A candidate that is hidden only because it was never PROVEN (no AI confirmation) is neither a
+            // finding nor a false positive, so it is not stored at all: as a "finding" it would be replayed
+            // to the AI as previously confirmed, as a "false positive" it would teach the AI to dismiss a
+            // class that was simply never judged. (It is still in the per-run audit log above.)
+            boolean unprovenCandidate = suppress && !finding.isFalsePositive();
+            if (!unprovenCandidate) try {
                 String req = finding.getHttpRequest();
                 String resp = finding.getHttpResponse();
                 if ((req == null || req.isEmpty()) && message != null && message.getRequest() != null) {

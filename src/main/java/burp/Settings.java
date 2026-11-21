@@ -153,6 +153,25 @@ public class Settings {
     /**
      * Get default settings
      */
+    /**
+     * Overwrite every field of THIS instance with {@code other}'s values, keeping the instance itself.
+     * The live Settings object is shared by reference (scan manager, filter, triage, hunter, limiter), so
+     * replacing it with a fresh one leaves all of those reading the old object.
+     */
+    public void copyFrom(Settings other) {
+        if (other == null || other == this) return;
+        for (java.lang.reflect.Field f : Settings.class.getDeclaredFields()) {
+            int mod = f.getModifiers();
+            if (java.lang.reflect.Modifier.isStatic(mod) || java.lang.reflect.Modifier.isFinal(mod)) continue;
+            try {
+                f.setAccessible(true);
+                f.set(this, f.get(other));
+            } catch (Exception ignore) {
+                // a field that cannot be copied keeps its current value
+            }
+        }
+    }
+
     public static Settings getDefaults() {
         Settings settings = new Settings();
         

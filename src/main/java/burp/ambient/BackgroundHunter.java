@@ -69,6 +69,10 @@ public final class BackgroundHunter {
     private Thread scheduler;
     private ThreadPoolExecutor pool;
     private volatile DetectionRunView view; // shared live listener (abort plumbing + visibility)
+    private volatile java.util.concurrent.Semaphore slots; // exactly `conc` hunts in flight
+    private final java.util.Map<String, Long> accessModelBuiltAt =
+            Collections.synchronizedMap(new java.util.HashMap<String, Long>());
+    private static final long EMPTY_MODEL_RETRY_MS = 5 * 60_000L;
 
     // Requeue + retry-later when the AI back-end is unusable (per-turn timeout / infra / sustained 429).
     private static final int  MAX_RETRY_ATTEMPTS  = 5;        // per endpoint, then give up
@@ -103,14 +107,17 @@ public final class BackgroundHunter {
         int mins = settings.getAgentSiteTimeBudgetMin();
         deadlineMs = mins > 0 ? System.currentTimeMillis() + mins * 60_000L : Long.MAX_VALUE;
         int conc = Math.max(1, settings.getAgentSiteConcurrency());
+        // A semaphore, not a caller-runs overflow: an endpoint is taken off the queue only when a worker is
+        // free. Caller-runs made the scheduler thread hunt too (concurrency = setting + 1) and let endpoints
+        // queue up past the pause / budget checks, which are only made here, at dispatch.
+        slots = new java.util.concurrent.Semaphore(conc);
         pool = new ThreadPoolExecutor(conc, conc, 30, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<Runnable>(Math.max(2, conc * 2)),
                 r -> {
                     Thread t = new Thread(r, "ambient-hunter-w");
                     t.setDaemon(true);
                     return t;
-                },
-                new ThreadPoolExecutor.CallerRunsPolicy());
+                });
         openView();
         scheduler = new Thread(this::loop, "ambient-hunter-sched");
         scheduler.setDaemon(true);
@@ -146,14 +153,31 @@ public final class BackgroundHunter {
                     Thread.sleep(500); // AI cooling-off after an outage — don't hammer a down/slow back-end
                     continue;
                 }
-                Opportunity op = queue.poll(500, TimeUnit.MILLISECONDS);
-                if (op == null) continue;
-                if (op.status != Opportunity.Status.QUEUED && op.status != Opportunity.Status.NEW) continue;
-                if (!inScope(op)) { op.status = Opportunity.Status.IGNORED; continue; }
-                if (deprioritized(op)) { op.status = Opportunity.Status.IGNORED; continue; }
-                op.status = Opportunity.Status.RUNNING;
-                final int s = seed++;
-                pool.submit(() -> runOne(op, s));
+                // The user stopped (or closed) the hunter's run view. That is a request to stop hunting, so
+                // pause — otherwise every queued endpoint still cost an AI triage call, sent nothing because
+                // the view was aborted, and was then marked "tested, clean".
+                if (stoppedByUser()) {
+                    paused = true;
+                    if (stdout != null) stdout.println("[hunter] görünüm durduruldu — avlama duraklatıldı (Copilot'tan sürdürülebilir)");
+                    continue;
+                }
+                if (!slots.tryAcquire(500, TimeUnit.MILLISECONDS)) continue; // all workers busy
+                boolean handedOff = false;
+                try {
+                    final Opportunity op = queue.poll(500, TimeUnit.MILLISECONDS);
+                    if (op == null) continue;
+                    if (op.status != Opportunity.Status.QUEUED && op.status != Opportunity.Status.NEW) continue;
+                    if (!inScope(op)) { op.status = Opportunity.Status.IGNORED; continue; }
+                    if (deprioritized(op)) { op.status = Opportunity.Status.IGNORED; continue; }
+                    op.status = Opportunity.Status.RUNNING;
+                    final int s = seed++;
+                    pool.submit(() -> {
+                        try { runOne(op, s); } finally { slots.release(); }
+                    });
+                    handedOff = true;
+                } finally {
+                    if (!handedOff) slots.release();
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
@@ -163,10 +187,19 @@ public final class BackgroundHunter {
         }
     }
 
+    /** The hunter's own run view was stopped/closed, or the extension is unloading. */
+    private boolean stoppedByUser() {
+        DetectionRunView v = view;
+        return burp.engine.RunControl.isStoppingAll() || (v != null && v.isAborted());
+    }
+
     private void runOne(Opportunity op, int seed) {
         active.incrementAndGet();
         boolean aiDown = false;
+        boolean tested = false;   // only a hunt that actually ran may mark the endpoint DONE
+        boolean putBack = false;  // stopped before it started → back to the queue, untouched
         try {
+            if (stoppedByUser()) { putBack = true; return; }
             IHttpRequestResponse base = op.toRequestResponse();
             if (isSignatureOnly(op)) {
                 // Deterministic signature/misconfig pass is opt-in (default OFF = AI-only). A signature-only
@@ -177,6 +210,7 @@ public final class BackgroundHunter {
                 }
                 ActiveScanEngine engine = new ActiveScanEngine(callbacks, helpers, ai, settings, stdout, stderr, limiter);
                 List<Finding> fs = engine.scan(base, "ambient-hunt", view);
+                tested = true;
                 if (fs != null) {
                     for (Finding f : fs) {
                         scanManager.reportFindingDeduped(base, f, "ambient-hunt", "Ambient Hunter", reportedKeys);
@@ -196,11 +230,14 @@ public final class BackgroundHunter {
                 if (am != null && am.totalObjects() > 0) orch.setAccessModel(am);
                 orch.huntEndpoint(base, seed, view);
                 aiDown = orch.wasAiUnavailable();
+                tested = !aiDown && !stoppedByUser();
             }
         } catch (Exception e) {
             if (stderr != null) stderr.println("[hunter] runOne error: " + e.getMessage());
         } finally {
-            if (aiDown && op.attempts < MAX_RETRY_ATTEMPTS) {
+            if (putBack) {
+                queue.requeue(op);
+            } else if (aiDown && op.attempts < MAX_RETRY_ATTEMPTS) {
                 // AI back-end was unusable — do NOT drop the endpoint: requeue it and cool off before retrying.
                 op.attempts++;
                 int n = consecAiOutages.incrementAndGet();
@@ -216,7 +253,8 @@ public final class BackgroundHunter {
                             + " denemede de yanıt vermedi; şimdilik bırakıldı.");
                 }
                 if (!aiDown) consecAiOutages.set(0); // a clean run — reset the backoff escalation
-                op.status = Opportunity.Status.DONE;
+                // DONE only when the endpoint was really tested; everything else is SKIPPED, never "clean".
+                op.status = tested ? Opportunity.Status.DONE : Opportunity.Status.SKIPPED;
             }
             active.decrementAndGet();
         }
@@ -278,7 +316,12 @@ public final class BackgroundHunter {
     private burp.authz.AccessModel accessModelFor(String host) {
         if (host == null || host.isEmpty()) return null;
         burp.authz.AccessModel cached = accessModels.get(host);
-        if (cached != null) return cached;
+        // An EMPTY model is retried after a while: the first build usually happens before the user has
+        // browsed with two identities, and caching that forever meant ground-truth BOLA never switched on.
+        Long builtAt = accessModelBuiltAt.get(host);
+        boolean staleEmpty = cached != null && cached.totalObjects() == 0 && builtAt != null
+                && System.currentTimeMillis() - builtAt > EMPTY_MODEL_RETRY_MS;
+        if (cached != null && !staleEmpty) return cached;
         try {
             burp.authz.SessionHarvester h = new burp.authz.SessionHarvester(callbacks, helpers, stdout);
             List<burp.authz.SessionHarvester.DiscoveredRole> roles = h.harvest(host);
@@ -286,15 +329,23 @@ public final class BackgroundHunter {
                     ? new burp.authz.AccessModel()
                     : new burp.authz.AccessModelBuilder(callbacks, helpers, stdout).build(roles, false, limiter, null);
             accessModels.put(host, built);
+            accessModelBuiltAt.put(host, System.currentTimeMillis());
             return built;
         } catch (Exception e) {
             accessModels.put(host, new burp.authz.AccessModel());
+            accessModelBuiltAt.put(host, System.currentTimeMillis());
             return null;
         }
     }
 
     public void pause() { paused = true; }
-    public void resume() { paused = false; }
+    /** Resume hunting. A view that was stopped/closed stays "aborted" for good, so a fresh one is opened —
+     *  resuming onto the old view sent nothing and marked every endpoint done. */
+    public void resume() {
+        DetectionRunView v = view;
+        if (running && (v == null || v.isAborted())) openView();
+        paused = false;
+    }
     public boolean isPaused() { return paused; }
     public boolean isRunning() { return running; }
 

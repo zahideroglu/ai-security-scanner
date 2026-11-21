@@ -2026,10 +2026,18 @@ public class SettingsPanel extends JPanel {
         );
 
         if (result == JOptionPane.YES_OPTION) {
-            currentSettings = Settings.getDefaults();
+            // Reset IN PLACE: every running component holds a reference to this Settings object, so swapping
+            // in a new instance left them all on the old values. Login profiles are engagement data (they are
+            // managed in the Authorization Matrix tab, not here) and are kept — a reset used to erase them.
+            String keepProfiles = currentSettings.getLoginProfilesJson();
+            currentSettings.copyFrom(Settings.getDefaults());
+            currentSettings.setLoginProfilesJson(keepProfiles);
             settingsManager.saveSettings(currentSettings);
             loadSettings();
-            stdout.println("[Settings] Reset to defaults");
+            if (ambientApplyHook != null) {
+                try { ambientApplyHook.run(); } catch (Exception ignore) {}
+            }
+            stdout.println("[Settings] Reset to defaults (login profiles kept)");
         }
     }
 
