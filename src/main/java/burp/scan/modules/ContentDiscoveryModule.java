@@ -100,7 +100,7 @@ public class ContentDiscoveryModule implements ScanModule {
     }
 
     private boolean isSensitive(String path) {
-        String p = path.toLowerCase();
+        String p = path.toLowerCase(java.util.Locale.ROOT);
         return p.contains(".git") || p.contains(".env") || p.contains("admin") || p.contains("phpmyadmin")
                 || p.contains("actuator") || p.contains("server-status");
     }

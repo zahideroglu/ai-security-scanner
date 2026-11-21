@@ -295,7 +295,7 @@ public class DetectionRunView extends JPanel implements StageListener {
             if (mr != null && mr < testsModel.getRowCount()) {
                 testsModel.setValueAt(status, mr, 5);
             }
-            if (status != null && status.toLowerCase().startsWith("error")) {
+            if (status != null && status.toLowerCase(java.util.Locale.ROOT).startsWith("error")) {
                 errorCount++;
             }
             String desc = rowIdToDesc.get(rowId);
@@ -339,7 +339,7 @@ public class DetectionRunView extends JPanel implements StageListener {
             if (lastTestRow >= 0 && lastTestRow < testsModel.getRowCount()) {
                 testsModel.setValueAt(status, lastTestRow, 5);
             }
-            if (status != null && status.toLowerCase().startsWith("error")) {
+            if (status != null && status.toLowerCase(java.util.Locale.ROOT).startsWith("error")) {
                 errorCount++;
             }
             updateCounter();
@@ -551,7 +551,7 @@ public class DetectionRunView extends JPanel implements StageListener {
         public Component getTableCellRendererComponent(JTable table, Object value, boolean sel,
                 boolean focus, int row, int col) {
             Component c = super.getTableCellRendererComponent(table, value, sel, focus, row, col);
-            String s = value == null ? "" : value.toString().toLowerCase();
+            String s = value == null ? "" : value.toString().toLowerCase(java.util.Locale.ROOT);
             if (s.contains("vulnerable") || s.contains("zafiyet")) {
                 c.setForeground(new Color(0xE53935));
             } else if (s.contains("safe") || s.contains("güvenli")) {

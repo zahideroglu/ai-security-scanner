@@ -201,7 +201,7 @@ public class ForcedBrowser {
     }
 
     private String severity(String p) {
-        String s = p.toLowerCase();
+        String s = p.toLowerCase(java.util.Locale.ROOT);
         if (s.contains(".env") || s.contains(".git") || s.contains(".svn") || s.contains("web.config")
                 || s.contains("appsettings") || s.contains("wp-config") || s.contains(".aws") || s.contains("backup")
                 || s.contains(".sql") || s.contains("dump") || s.contains("database") || s.contains("credential")
@@ -224,7 +224,7 @@ public class ForcedBrowser {
     }
 
     private String describe(String p) {
-        String s = p.toLowerCase();
+        String s = p.toLowerCase(java.util.Locale.ROOT);
         if (s.contains(".env") || s.contains("appsettings") || s.contains("wp-config") || s.contains(".aws")
                 || s.contains("credential") || s.contains(".npmrc")) return I18n.t("f.fb.describe.secrets");
         if (s.contains(".git") || s.contains(".svn")) return I18n.t("f.fb.describe.vcs");

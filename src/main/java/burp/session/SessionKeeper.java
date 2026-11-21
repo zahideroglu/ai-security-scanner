@@ -116,7 +116,7 @@ public class SessionKeeper {
             IResponseInfo ri = helpers.analyzeResponse(resp);
             StringBuilder cookie = new StringBuilder();
             for (String h : ri.getHeaders()) {
-                if (h.toLowerCase().startsWith("set-cookie:")) {
+                if (h.toLowerCase(java.util.Locale.ROOT).startsWith("set-cookie:")) {
                     String c = h.substring(h.indexOf(':') + 1).trim();
                     int sc = c.indexOf(';');
                     String pair = (sc >= 0 ? c.substring(0, sc) : c).trim();

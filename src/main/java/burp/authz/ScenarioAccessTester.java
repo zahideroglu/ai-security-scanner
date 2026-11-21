@@ -61,6 +61,29 @@ public class ScenarioAccessTester {
         this.oracle = new AccessOracle(helpers);
     }
 
+    /** role name → account key (the login-profile username), for the roles where it is known. Two roles
+     *  whose keys differ are certainly two different accounts. Optional. */
+    private Map<String, String> accountKeys = new HashMap<>();
+
+    public void setAccountKeys(Map<String, String> roleToAccount) {
+        this.accountKeys = roleToAccount != null ? roleToAccount : new HashMap<String, String>();
+    }
+
+    /** One cross-owner GRANTED result, held until we know whether attacker and owner are provably different. */
+    private static final class Hit {
+        final String attacker;
+        final AccessModel.OwnedObject victim;
+        final Finding finding;
+        final boolean write;
+        final String baseBody, manipBody, negBody;
+        final boolean ownerMatch;
+        Hit(String attacker, AccessModel.OwnedObject victim, Finding finding, boolean write,
+            String baseBody, String manipBody, String negBody, boolean ownerMatch) {
+            this.attacker = attacker; this.victim = victim; this.finding = finding; this.write = write;
+            this.baseBody = baseBody; this.manipBody = manipBody; this.negBody = negBody; this.ownerMatch = ownerMatch;
+        }
+    }
+
     public List<Finding> run(AccessModel model, List<UserSession> roleSessions, boolean includeMutating,
                              StageListener l) {
         List<Finding> findings = new ArrayList<>();
@@ -69,7 +92,18 @@ public class ScenarioAccessTester {
         AIFalsePositiveFilter ai = (aiClient != null)
                 ? new AIFalsePositiveFilter(aiClient, helpers, stdout, stderr) : null;
 
+        // "Identity A read an object recorded under identity B" is only a finding if A and B are different
+        // PEOPLE. The model cannot know that by itself: one account shows up as several identities whenever
+        // it has more than one live session (a second login, a login-profile session for the account that was
+        // browsed with, a rotating cookie). So every GRANTED result is collected first, and it is reported as
+        // a confirmed cross-owner access only when the two identities are PROVEN distinct (see Evidence).
+        Evidence evidence = new Evidence(accountKeys);
+        for (String role : model.roles) evidence.setIdentityTokens(role, identityTokensOf(model.ownedBy(role)));
+        List<Hit> hits = new ArrayList<>();
+
         int tests = 0;
+        boolean capped = false;
+        outer:
         for (String attacker : model.roles) {
             UserSession aSess = byName.get(attacker);
             if (aSess == null) continue;
@@ -77,7 +111,8 @@ public class ScenarioAccessTester {
                 if (tests >= MAX_TESTS) {
                     if (l != null) l.onStageProgress(DetectionStage.EXECUTE,
                             "BOLA testi sınırı (" + MAX_TESTS + ") — kalanlar atlandı");
-                    return findings;
+                    capped = true;
+                    break outer;
                 }
                 // Method policy (burp.scan.MethodPolicy): safe reads always; POST/PUT/PATCH only with the
                 // test-environment consent; DELETE (and anything else) is NEVER replayed under another identity
@@ -93,7 +128,14 @@ public class ScenarioAccessTester {
                 IHttpRequestResponse manip = safeReplay(victim.request, aSess);
                 // Use the oracle verdict (folds in 401/403=DENIED, 3xx-redirect=DENIED, 200-login-page=DENIED)
                 // instead of a bare 200, so a silently-expired attacker session redirected to /login is not a hit.
-                if (manip == null || oracle.verdict(manip.getResponse()) != AuthMatrix.Verdict.GRANTED) continue;
+                if (manip == null || oracle.verdict(manip.getResponse()) != AuthMatrix.Verdict.GRANTED) {
+                    // An AUTHORIZATION denial (403/404) is evidence too: the application told this caller and
+                    // the object's owner apart. (An auth failure / dead session is not — see AccessOracle.)
+                    if (manip != null && oracle.isAuthorizationDenial(manip.getResponse())) {
+                        evidence.record(victim.role, victim.key(), attacker, false);
+                    }
+                    continue;
+                }
                 String manipBody = bodyOf(manip);
                 // A binary/image payload or a WAF/block page is never cross-owner object data.
                 String manipCt = manip.getResponse() == null ? "" : Signals.contentTypeOf(
@@ -105,10 +147,10 @@ public class ScenarioAccessTester {
                 // ── WRITE-IDOR / mutating BOLA ──────────────────────────────────────────────────────
                 // For a mutating request the response body is a confirmation, not the object, so the read
                 // body-comparison oracle below does not apply. Use a STATUS oracle: the attacker was GRANTED
-                // (2xx) replaying the VICTIM's own request (idempotent — victim's own body, so no data is
-                // actually changed); confirm the id MATTERS by checking the SAME request with an INVALID id is
-                // DENIED. GRANTED-on-foreign + DENIED-on-invalid = the attacker can WRITE another owner's
-                // object. (Only idempotent PUT/PATCH take this path; DELETE is never replayed at all.)
+                // (2xx) replaying the VICTIM's own request (the body the owner already sent); confirm the id
+                // MATTERS by checking the SAME request with an INVALID id is DENIED. GRANTED-on-foreign +
+                // DENIED-on-invalid = the attacker can WRITE another owner's object.
+                // (Only idempotent PUT/PATCH take this path; DELETE is never replayed at all.)
                 String method = methodOf(victim.request);
                 if (burp.scan.MethodPolicy.isIdempotentWrite(method)) {
                     // The status oracle is only as good as its control, so the control must be PROVEN: built,
@@ -150,10 +192,8 @@ public class ScenarioAccessTester {
                         note(wf, I18n.t("f.sat.writeidor.nocontrol"));
                     }
                     note(wf, I18n.t("f.sat.writeidor.note"));
-                    findings.add(wf);
-                    if (l != null) l.onStageProgress(DetectionStage.EXECUTE,
-                            "⚠ Write-IDOR: " + attacker + " → " + victim.role + " nesnesini " + method + " edebiliyor ("
-                                    + victim.type + ":" + victim.id + ")");
+                    evidence.record(victim.role, victim.key(), attacker, true);
+                    hits.add(new Hit(attacker, victim, wf, true, "", manipBody, "", false));
                     continue; // handled as write-IDOR; skip the read body-comparison path below
                 }
                 // ────────────────────────────────────────────────────────────────────────────────────
@@ -192,19 +232,17 @@ public class ScenarioAccessTester {
                 AccessModel.OwnedObject own = model.ownObjectOfType(attacker, victim.type);
                 if (own != null && own.request.getResponse() != null) baseBody = bodyBytes(own.request.getResponse());
 
-                // Deterministic cross-owner proof FIRST (ground truth, not a guess): the attacker got a
-                // GRANTED response (line above) to the VICTIM's object, and that body is real AND distinct
-                // from the invalid-id negative control AND from the attacker's own object of that type.
-                // id-ignoring endpoints (same body for any id) and "returns my own data" are NOT vulns → skip.
+                // The attacker got a GRANTED response to the VICTIM's object. It must be a real body AND
+                // distinct from the invalid-id negative control AND from the attacker's own object of that
+                // type: id-ignoring endpoints (same body for any id) and "returns my own data" are NOT vulns.
                 if (manipBody.trim().isEmpty()
                         || norm(manipBody).equals(norm(negBody))
                         || norm(manipBody).equals(norm(baseBody))) {
                     continue; // indistinguishable from control / own data → not a cross-owner hit
                 }
 
-                // Positive cross-owner proof: the attacker's body is equivalent to the OWNER's OWN recorded
-                // view of this exact object, yet differs from the attacker's own object — the attacker is
-                // seeing precisely B's data, not a coincidentally-distinct object. Strengthens the verdict.
+                // The attacker's body is equivalent to the OWNER's OWN recorded view of this exact object, yet
+                // differs from the attacker's own object — the attacker is seeing precisely this object.
                 String ownerBody = (victim.request.getResponse() != null)
                         ? bodyBytes(victim.request.getResponse()) : "";
                 boolean ownerMatch = !ownerBody.trim().isEmpty()
@@ -220,21 +258,52 @@ public class ScenarioAccessTester {
                 try { f.setAffectedUrl(helpers.analyzeRequest(victim.request).getUrl().toString()); } catch (Exception ignore) {}
                 f.setHttpResponse(manipBody);
                 if (!negBody.isEmpty()) f.setControlResponse(negBody);
-                // PROVEN by ground truth → mark it DIRECTLY as CONFIRMED. The AI below is only a refinement:
-                // it may DOWNGRADE on an active refutation, but an unavailable / timed-out AI never weakens
-                // a deterministically-proven cross-owner hit (this was the "AI yanıt vermedi → Low" gap).
+                evidence.record(victim.role, victim.key(), attacker, true);
+                hits.add(new Hit(attacker, victim, f, false, baseBody, manipBody, negBody, ownerMatch));
+            }
+        }
+
+        finalizeHits(hits, evidence, ai, findings, l);
+        if (capped && stdout != null) stdout.println("[BOLA] test cap reached (" + MAX_TESTS + ")");
+        return findings;
+    }
+
+    /**
+     * Turn the collected GRANTED results into findings.
+     *   • attacker and owner PROVEN distinct → a confirmed cross-owner finding per object (AI may still refine);
+     *   • not proven → the pair may be ONE account seen twice. Its results are folded into a single
+     *     needs-review finding that says exactly that, instead of N "confirmed" findings about an account
+     *     reading its own data.
+     */
+    private void finalizeHits(List<Hit> hits, Evidence evidence, AIFalsePositiveFilter ai,
+                              List<Finding> findings, StageListener l) {
+        Map<String, List<Hit>> unprovenByPair = new java.util.LinkedHashMap<>();
+        for (Hit h : hits) {
+            String proof = evidence.proof(h.attacker, h.victim.role, h.victim.key());
+            if (proof == null) {
+                String pair = h.attacker + "→" + h.victim.role;
+                List<Hit> list = unprovenByPair.get(pair);
+                if (list == null) { list = new ArrayList<>(); unprovenByPair.put(pair, list); }
+                list.add(h);
+                continue;
+            }
+            Finding f = h.finding;
+            note(f, I18n.t("f.sat.distinct." + proof.split(":")[0],
+                    h.attacker, h.victim.role, proof.contains(":") ? proof.substring(proof.indexOf(':') + 1) : ""));
+            if (!h.write) {
+                // Cross-owner access proven by ground truth → CONFIRMED. The AI below is only a refinement: it
+                // may DOWNGRADE on an active refutation, but an unavailable AI never weakens a proven hit.
                 f.setOracleVerdict(burp.Finding.OracleVerdict.CONFIRMED);
-                if (ownerMatch) {
+                if (h.ownerMatch) {
                     f.setConfidence(Math.max(f.getConfidence(), 0.95));
                     note(f, I18n.t("f.sat.ownermatch"));
                 }
-
                 if (ai != null) {
                     AIFalsePositiveFilter.ValidationResult r = ai.judgeAccessControlConsensus(
                             "BOLA (Ground-Truth)",
-                            "attacker '" + attacker + "' replayed victim '" + victim.role + "' object "
-                                    + victim.type + ":" + victim.id + " with the attacker's own session",
-                            baseBody, manipBody, negBody, null);
+                            "attacker '" + h.attacker + "' replayed victim '" + h.victim.role + "' object "
+                                    + h.victim.type + ":" + h.victim.id + " with the attacker's own session",
+                            h.baseBody, h.manipBody, h.negBody, null);
                     String why = (r.reasoning == null) ? "" : r.reasoning;
                     if (!r.verificationUnavailable && !r.isValidVulnerability) {
                         f.setFalsePositive(true);
@@ -250,13 +319,119 @@ public class ScenarioAccessTester {
                 } else {
                     note(f, "AI yok — ground-truth (çapraz-sahip) deterministik kanıt; doğrudan işaretlendi.");
                 }
-                findings.add(f);
-                if (l != null) l.onStageProgress(DetectionStage.EXECUTE,
-                        "BOLA: " + attacker + " → " + victim.role + " " + victim.type + ":" + victim.id
-                                + " (" + (f.isFalsePositive() ? "FP" : "HIT") + ")");
+            }
+            findings.add(f);
+            if (l != null) l.onStageProgress(DetectionStage.EXECUTE,
+                    (h.write ? "⚠ Write-IDOR: " : "BOLA: ") + h.attacker + " → " + h.victim.role + " "
+                            + h.victim.type + ":" + h.victim.id + " (" + (f.isFalsePositive() ? "FP" : "HIT") + ")");
+        }
+
+        for (Map.Entry<String, List<Hit>> e : unprovenByPair.entrySet()) {
+            List<Hit> list = e.getValue();
+            Hit rep = list.get(0);
+            Finding f = rep.finding;
+            f.setOracleVerdict(burp.Finding.OracleVerdict.INCONCLUSIVE);
+            f.setNeedsReview(true);
+            f.setConfidence(Math.min(f.getConfidence(), 0.5));
+            note(f, I18n.t("f.sat.sameaccount", rep.attacker, rep.victim.role, list.size()));
+            findings.add(f);
+            if (l != null) l.onStageProgress(DetectionStage.EXECUTE,
+                    "BOLA? " + rep.attacker + " → " + rep.victim.role + ": " + list.size()
+                            + " nesneye erişti ama iki kimliğin FARKLI hesap olduğu kanıtlanamadı → incele");
+        }
+    }
+
+    /** Owner-identity tokens (e-mails, customer / account / user ids …) found in an identity's own objects. */
+    private java.util.Set<String> identityTokensOf(List<AccessModel.OwnedObject> owned) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        int n = 0;
+        for (AccessModel.OwnedObject o : owned) {
+            if (n++ >= 25) break; // bounded: a sample is enough to characterise an identity
+            try {
+                if (o.request != null && o.request.getResponse() != null) {
+                    out.addAll(OwnershipOracle.ownerTokens(bodyBytes(o.request.getResponse())));
+                }
+            } catch (Exception ignore) {
             }
         }
-        return findings;
+        return out;
+    }
+
+    /**
+     * What is known about whether two identities are different accounts. Pure — unit-tested.
+     *
+     * <p>A GRANTED result for attacker X on an object recorded under owner H is a cross-owner access only if
+     * X is not H. That holds when ANY of these is true:
+     * <ol>
+     *   <li><b>denied</b> — X received an authorization denial (403/404) on another object of H. The owner is
+     *       never refused its own object, so X is someone else;</li>
+     *   <li><b>corroborated</b> — another identity Y, known to be a different account from X, was granted the
+     *       same object. At most one of them can be the owner, so a non-owner read it;</li>
+     *   <li><b>identity</b> — X and H each have objects of their own, and the identity data in them
+     *       (e-mail, customer / account / user ids) is disjoint.</li>
+     * </ol>
+     * Two identities are known to be different accounts when their login-profile usernames differ, or when
+     * they received opposite verdicts on the same object.
+     */
+    static final class Evidence {
+        private final Map<String, String> accountKey;
+        private final Map<String, java.util.Set<String>> identityTokens = new HashMap<>();
+        private final Map<String, Map<String, Boolean>> verdicts = new java.util.LinkedHashMap<>(); // object → attacker → granted
+        private final Map<String, String> ownerOf = new HashMap<>();                               // object → owner
+
+        Evidence(Map<String, String> accountKey) {
+            this.accountKey = accountKey != null ? accountKey : new HashMap<String, String>();
+        }
+
+        void setIdentityTokens(String role, java.util.Set<String> tokens) {
+            if (role != null && tokens != null) identityTokens.put(role, tokens);
+        }
+
+        void record(String owner, String objectKey, String attacker, boolean granted) {
+            String id = owner + "|" + objectKey;
+            ownerOf.put(id, owner);
+            Map<String, Boolean> m = verdicts.get(id);
+            if (m == null) { m = new java.util.LinkedHashMap<>(); verdicts.put(id, m); }
+            m.put(attacker, granted);
+        }
+
+        boolean distinctAccounts(String x, String y) {
+            if (x == null || y == null || x.equals(y)) return false;
+            String kx = accountKey.get(x), ky = accountKey.get(y);
+            if (kx != null && ky != null && !kx.trim().isEmpty() && !ky.trim().isEmpty()
+                    && !kx.trim().equalsIgnoreCase(ky.trim())) {
+                return true;
+            }
+            for (Map<String, Boolean> m : verdicts.values()) {
+                Boolean a = m.get(x), b = m.get(y);
+                if (a != null && b != null && !a.equals(b)) return true;
+            }
+            return false;
+        }
+
+        /** "denied" | "corroborated:&lt;other identity&gt;" | "identity", or null when distinctness is unproven. */
+        String proof(String attacker, String owner, String objectKey) {
+            for (Map.Entry<String, Map<String, Boolean>> e : verdicts.entrySet()) {
+                if (owner.equals(ownerOf.get(e.getKey())) && Boolean.FALSE.equals(e.getValue().get(attacker))) {
+                    return "denied";
+                }
+            }
+            Map<String, Boolean> onThis = verdicts.get(owner + "|" + objectKey);
+            if (onThis != null) {
+                for (Map.Entry<String, Boolean> e : onThis.entrySet()) {
+                    if (Boolean.TRUE.equals(e.getValue()) && !e.getKey().equals(attacker)
+                            && distinctAccounts(attacker, e.getKey())) {
+                        return "corroborated:" + e.getKey();
+                    }
+                }
+            }
+            java.util.Set<String> ta = identityTokens.get(attacker), th = identityTokens.get(owner);
+            if (ta != null && th != null && !ta.isEmpty() && !th.isEmpty()
+                    && java.util.Collections.disjoint(ta, th)) {
+                return "identity";
+            }
+            return null;
+        }
     }
 
     private IHttpRequestResponse safeReplay(IHttpRequestResponse req, UserSession session) {
@@ -334,7 +509,7 @@ public class ScenarioAccessTester {
      *  / PII objects the distinguishing data (account no, IBAN, balance, the id itself) is numeric, and
      *  stripping it would make a real cross-owner body look identical to the attacker's own object. */
     private String norm(String s) {
-        return s == null ? "" : s.toLowerCase().replaceAll("\\s+", "");
+        return s == null ? "" : s.toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", "");
     }
 
     private void note(Finding f, String n) {
@@ -371,7 +546,9 @@ public class ScenarioAccessTester {
         try {
             if (resp == null) return "";
             int off = helpers.analyzeResponse(resp).getBodyOffset();
-            return new String(resp, off, Math.min(2048, Math.max(0, resp.length - off)), "UTF-8");
+            // 8 KB, like every other body comparison here (2 KB made long server-rendered pages look
+            // identical to their control, because the differing data sat past the cut).
+            return new String(resp, off, Math.min(8192, Math.max(0, resp.length - off)), "UTF-8");
         } catch (Exception e) {
             return "";
         }

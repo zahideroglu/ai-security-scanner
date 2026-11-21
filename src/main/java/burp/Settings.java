@@ -642,7 +642,7 @@ public class Settings {
 
     /** UI language code: "tr" or "en" (defaults to "tr" if unset). */
     public String getLanguage() { return (language == null || language.isEmpty()) ? "tr" : language; }
-    public void setLanguage(String v) { this.language = (v != null && v.toLowerCase().startsWith("en")) ? "en" : "tr"; }
+    public void setLanguage(String v) { this.language = (v != null && v.toLowerCase(java.util.Locale.ROOT).startsWith("en")) ? "en" : "tr"; }
     public boolean isAmbientHunterEnabled() { return ambientHunterEnabled; }
     public void setAmbientHunterEnabled(boolean v) { this.ambientHunterEnabled = v; }
     public int getAmbientMinScore() { return ambientMinScore > 0 ? ambientMinScore : 35; }

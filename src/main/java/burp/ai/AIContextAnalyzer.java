@@ -247,18 +247,18 @@ public class AIContextAnalyzer {
         List<String> headers = responseInfo.getHeaders();
 
         for (String header : headers) {
-            String lowerHeader = header.toLowerCase();
+            String lowerHeader = header.toLowerCase(java.util.Locale.ROOT);
 
             // Server detection
             if (lowerHeader.startsWith("server:")) {
                 String serverValue = header.substring(7).trim();
                 context.setWebServer(serverValue);
 
-                if (serverValue.toLowerCase().contains("apache")) {
+                if (serverValue.toLowerCase(java.util.Locale.ROOT).contains("apache")) {
                     context.setWebServer("Apache");
-                } else if (serverValue.toLowerCase().contains("nginx")) {
+                } else if (serverValue.toLowerCase(java.util.Locale.ROOT).contains("nginx")) {
                     context.setWebServer("Nginx");
-                } else if (serverValue.toLowerCase().contains("iis")) {
+                } else if (serverValue.toLowerCase(java.util.Locale.ROOT).contains("iis")) {
                     context.setWebServer("IIS");
                 }
             }
@@ -266,11 +266,11 @@ public class AIContextAnalyzer {
             // Technology detection
             if (lowerHeader.contains("x-powered-by:")) {
                 String poweredBy = header.substring(header.indexOf(":") + 1).trim();
-                if (poweredBy.toLowerCase().contains("php")) {
+                if (poweredBy.toLowerCase(java.util.Locale.ROOT).contains("php")) {
                     context.setTechnology("PHP");
-                } else if (poweredBy.toLowerCase().contains("asp.net")) {
+                } else if (poweredBy.toLowerCase(java.util.Locale.ROOT).contains("asp.net")) {
                     context.setTechnology(".NET");
-                } else if (poweredBy.toLowerCase().contains("express")) {
+                } else if (poweredBy.toLowerCase(java.util.Locale.ROOT).contains("express")) {
                     context.setTechnology("Node.js");
                     context.setFramework("Express");
                 }
@@ -308,7 +308,7 @@ public class AIContextAnalyzer {
         List<String> headers = responseInfo.getHeaders();
 
         for (String header : headers) {
-            String lowerHeader = header.toLowerCase();
+            String lowerHeader = header.toLowerCase(java.util.Locale.ROOT);
 
             // Additional WAF signatures
             if (!context.isWafDetected()) {

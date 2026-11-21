@@ -112,7 +112,7 @@ public class FindingsPanel extends JPanel {
         fc.setSelectedFile(new java.io.File("AppSecHunter-Rapor.docx"));
         if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
         java.io.File sel = fc.getSelectedFile();
-        if (!sel.getName().toLowerCase().endsWith(".docx")) {
+        if (!sel.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".docx")) {
             sel = new java.io.File(sel.getParentFile(), sel.getName() + ".docx");
         }
         final java.io.File out = sel;
@@ -641,7 +641,7 @@ public class FindingsPanel extends JPanel {
         }
 
         // Add common patterns based on vulnerability type
-        String vulnType = selectedFinding.getType().toLowerCase();
+        String vulnType = selectedFinding.getType().toLowerCase(java.util.Locale.ROOT);
 
         if (vulnType.contains("sql")) {
             patterns.add("SQL syntax");
@@ -681,7 +681,7 @@ public class FindingsPanel extends JPanel {
         String errorPattern = "(?i)(error|exception|stacktrace|warning|fatal|denied)";
 
         int lastEnd = 0;
-        String lowerText = text.toLowerCase();
+        String lowerText = text.toLowerCase(java.util.Locale.ROOT);
 
         // First pass - add all text with default style
         doc.insertString(doc.getLength(), text, defaultStyle);
@@ -690,7 +690,7 @@ public class FindingsPanel extends JPanel {
         for (String pattern : patterns) {
             if (pattern == null || pattern.isEmpty()) continue;
 
-            String lowerPattern = pattern.toLowerCase();
+            String lowerPattern = pattern.toLowerCase(java.util.Locale.ROOT);
             int index = 0;
 
             while ((index = lowerText.indexOf(lowerPattern, index)) != -1) {
@@ -747,7 +747,7 @@ public class FindingsPanel extends JPanel {
      * Get severity icon
      */
     private String getSeverityIcon(String severity) {
-        switch (severity.toLowerCase()) {
+        switch (severity.toLowerCase(java.util.Locale.ROOT)) {
             case "critical": return "\u26A0"; // Warning
             case "high": return "\u2757"; // Exclamation
             case "medium": return "\u26AB"; // Circle
@@ -862,7 +862,7 @@ public class FindingsPanel extends JPanel {
      */
     private Icon getSeverityIconImage(String severity) {
         Color color;
-        switch (severity.toLowerCase()) {
+        switch (severity.toLowerCase(java.util.Locale.ROOT)) {
             case "critical": color = new Color(183, 28, 28); break;
             case "high": color = new Color(211, 47, 47); break;
             case "medium": color = new Color(255, 152, 0); break;
@@ -969,7 +969,7 @@ public class FindingsPanel extends JPanel {
         JPanel badgePanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 5, 0));
         badgePanel.setBackground(ColorScheme.BG_CARD);
 
-        JLabel severityBadge = createBadge(finding.getSeverity().toUpperCase(), ColorScheme.getSeverityColor(finding.getSeverity()));
+        JLabel severityBadge = createBadge(finding.getSeverity().toUpperCase(java.util.Locale.ROOT), ColorScheme.getSeverityColor(finding.getSeverity()));
         JLabel priorityBadge = createBadge(finding.getPriority(), new Color(108, 117, 125));
         JLabel cvssBadge = createBadge("CVSS: " + String.format("%.1f", finding.getCvssScore()), new Color(23, 162, 184));
 
@@ -1343,8 +1343,8 @@ public class FindingsPanel extends JPanel {
      * Highlight pattern in document
      */
     private void highlightPattern(StyledDocument doc, String text, String pattern, Style style) {
-        String lowerText = text.toLowerCase();
-        String lowerPattern = pattern.toLowerCase();
+        String lowerText = text.toLowerCase(java.util.Locale.ROOT);
+        String lowerPattern = pattern.toLowerCase(java.util.Locale.ROOT);
         int index = 0;
 
         while ((index = lowerText.indexOf(lowerPattern, index)) != -1) {
@@ -1363,7 +1363,7 @@ public class FindingsPanel extends JPanel {
         report.append("═══════════════════════════════════════════════════════════════\n\n");
 
         report.append(String.format("Type: %s\n", finding.getType()));
-        report.append(String.format("Severity: %s\n", finding.getSeverity().toUpperCase()));
+        report.append(String.format("Severity: %s\n", finding.getSeverity().toUpperCase(java.util.Locale.ROOT)));
         report.append(String.format("CVSS Score: %.1f\n", finding.getCvssScore()));
         report.append(String.format("CVSS Vector: %s\n", finding.getCvssVector()));
         report.append(String.format("Priority: %s\n", finding.getPriority()));
@@ -1990,7 +1990,7 @@ public class FindingsPanel extends JPanel {
         fc.setSelectedFile(new java.io.File("appsechunter-findings.sarif"));
         if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
         java.io.File sel = fc.getSelectedFile();
-        if (!sel.getName().toLowerCase().endsWith(".sarif") && !sel.getName().toLowerCase().endsWith(".json")) {
+        if (!sel.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".sarif") && !sel.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".json")) {
             sel = new java.io.File(sel.getParentFile(), sel.getName() + ".sarif");
         }
         try {

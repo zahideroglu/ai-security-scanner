@@ -529,7 +529,7 @@ public class LoginProfilesDialog extends JDialog {
         if (!isNew) {
             roleField.setText(existing.roleName);
             urlField.setText(existing.loginUrl);
-            methodCombo.setSelectedItem(existing.method == null ? "POST" : existing.method.toUpperCase());
+            methodCombo.setSelectedItem(existing.method == null ? "POST" : existing.method.toUpperCase(java.util.Locale.ROOT));
             ctypeField.setText(existing.contentType);
             userField.setText(existing.username);
             passField.setText(existing.password);
@@ -822,7 +822,7 @@ public class LoginProfilesDialog extends JDialog {
             LoginProfile d = LoginProfileBuilder.draftFromRequest(rr, helpers);
             roleField.setText(d.roleName);
             urlField.setText(d.loginUrl);
-            methodCombo.setSelectedItem(d.method == null ? "POST" : d.method.toUpperCase());
+            methodCombo.setSelectedItem(d.method == null ? "POST" : d.method.toUpperCase(java.util.Locale.ROOT));
             ctypeField.setText(d.contentType);
             userField.setText(d.username);
             passField.setText(d.password);
@@ -990,7 +990,7 @@ public class LoginProfilesDialog extends JDialog {
         if (!isNew) {
             nameField.setText(existing.name);
             urlField.setText(existing.url);
-            methodCombo.setSelectedItem(existing.method == null ? "POST" : existing.method.toUpperCase());
+            methodCombo.setSelectedItem(existing.method == null ? "POST" : existing.method.toUpperCase(java.util.Locale.ROOT));
             ctypeField.setText(existing.contentType == null ? "application/json" : existing.contentType);
             bodyArea.setText(existing.bodyTemplate);
             for (java.util.Map.Entry<String, String> en : existing.captures.entrySet()) {
@@ -1003,7 +1003,7 @@ public class LoginProfilesDialog extends JDialog {
             LoginProfile d = LoginProfileBuilder.draftFromRequest(rr, helpers);
             if (nameField.getText().trim().isEmpty()) nameField.setText(lastPathSegment(d.loginUrl));
             urlField.setText(d.loginUrl);
-            methodCombo.setSelectedItem(d.method == null ? "POST" : d.method.toUpperCase());
+            methodCombo.setSelectedItem(d.method == null ? "POST" : d.method.toUpperCase(java.util.Locale.ROOT));
             ctypeField.setText(d.contentType);
             // Keep literal captured values (do NOT re-template {user}/{pass}); a chain step's body is mostly
             // static device blobs + one {captured} placeholder the user wires up by hand.

@@ -31,7 +31,7 @@ public final class EndpointKey {
 
     /** The dedup identity ("{METHOD} {normalized-path}") shared across the AI-feeding paths. */
     public static String of(String method, String path) {
-        return (method == null ? "" : method.toUpperCase()) + " " + normalizePath(path);
+        return (method == null ? "" : method.toUpperCase(java.util.Locale.ROOT)) + " " + normalizePath(path);
     }
 
     /** Replace dynamic path segments (ids, uuids, hashes, long opaque tokens) with {@code {id}}. */

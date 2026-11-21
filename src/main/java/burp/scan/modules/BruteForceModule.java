@@ -76,8 +76,8 @@ public class BruteForceModule implements ScanModule {
         for (ProbeResult r : results) {
             if (r.probe == null || !r.ok() || !"Brute Force".equals(r.probe.attackType)) continue;
             attempts++;
-            String body = r.bodySnippet == null ? "" : r.bodySnippet.toLowerCase();
-            String hdrs = r.responseHeaders == null ? "" : r.responseHeaders.toLowerCase();
+            String body = r.bodySnippet == null ? "" : r.bodySnippet.toLowerCase(java.util.Locale.ROOT);
+            String hdrs = r.responseHeaders == null ? "" : r.responseHeaders.toLowerCase(java.util.Locale.ROOT);
             // Weak/guessable password: a guess produced an authenticated response.
             if (isLoginSuccess(r.statusCode, body, hdrs)) {
                 Finding f = new Finding("Weak / Guessable Password", "High", 0.9,
@@ -125,7 +125,7 @@ public class BruteForceModule implements ScanModule {
         for (IParameter p : b.parameters) {
             byte t = p.getType();
             if (t != IParameter.PARAM_URL && t != IParameter.PARAM_BODY && t != IParameter.PARAM_JSON) continue;
-            if (PW_NAMES.contains(p.getName().toLowerCase())) return p;
+            if (PW_NAMES.contains(p.getName().toLowerCase(java.util.Locale.ROOT))) return p;
         }
         return null;
     }

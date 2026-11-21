@@ -194,7 +194,7 @@ public class IdorModule implements ScanModule {
             // it is removed before the decision.
             Set<String> foreign = OwnershipOracle.foreignOwnerTokens(
                     r.bodySnippet, selfBaseline, ctrl, publicBody);
-            foreign.remove(r.probe.payload == null ? "" : r.probe.payload.toLowerCase());
+            foreign.remove(r.probe.payload == null ? "" : r.probe.payload.toLowerCase(java.util.Locale.ROOT));
             // Also treat an ownership-semantic RESPONSE HEADER (X-User-Id / X-Account-Id / X-Owner-Id /
             // X-Tenant-Id …) whose value is ABSENT from our own baseline headers as foreign-owner evidence —
             // some APIs return the owning principal in a header, not the body. The strict header-name
@@ -202,7 +202,7 @@ public class IdorModule implements ScanModule {
             // endpoint that merely echoes our swapped id in a header is not mistaken for a leak.
             String baseHdrs = (b.responseHeaders == null) ? "" : String.join("\n", b.responseHeaders);
             Set<String> foreignHdr = OwnershipOracle.foreignOwnerHeaderTokens(r.responseHeaders, baseHdrs);
-            foreignHdr.remove(r.probe.payload == null ? "" : r.probe.payload.toLowerCase());
+            foreignHdr.remove(r.probe.payload == null ? "" : r.probe.payload.toLowerCase(java.util.Locale.ROOT));
             foreign.addAll(foreignHdr);
             // No foreign owner data → it is our own data, an id-ignoring endpoint, or an unprovable distinct
             // object. A single session cannot prove cross-owner access, so we DON'T guess: drop it (the
@@ -407,7 +407,7 @@ public class IdorModule implements ScanModule {
     // ----- nested / array JSON id probes (Burp's flat IParameter model misses these) ----------------
 
     private boolean isJsonBody(Baseline b) {
-        String ct = b == null || b.requestContentType == null ? "" : b.requestContentType.toLowerCase();
+        String ct = b == null || b.requestContentType == null ? "" : b.requestContentType.toLowerCase(java.util.Locale.ROOT);
         return ct.contains("json") && b.requestBody != null && !b.requestBody.isEmpty();
     }
 

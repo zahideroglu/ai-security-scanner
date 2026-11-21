@@ -179,7 +179,7 @@ public class ActiveScanEngine {
 
     private int rank(String sev) {
         if (sev == null) return 0;
-        switch (sev.toLowerCase()) {
+        switch (sev.toLowerCase(java.util.Locale.ROOT)) {
             case "critical": return 4;
             case "high": return 3;
             case "medium": return 2;

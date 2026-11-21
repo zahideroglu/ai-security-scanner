@@ -153,7 +153,7 @@ public class PoCGenerator {
                         String aiPoC = message.getString("content");
 
                         // Add Burp Repeater template if not already included
-                        if (!aiPoC.toLowerCase().contains("burp") && requestResponse != null) {
+                        if (!aiPoC.toLowerCase(java.util.Locale.ROOT).contains("burp") && requestResponse != null) {
                             aiPoC += "\n\n" + generateBurpRepeaterTemplate(finding, requestResponse, helpers);
                         }
 
@@ -185,7 +185,7 @@ public class PoCGenerator {
             String requestStr = helpers.bytesToString(request);
 
             // Inject exploit payload into the request
-            String vulnType = finding.getType().toLowerCase();
+            String vulnType = finding.getType().toLowerCase(java.util.Locale.ROOT);
             String payload = getExploitPayload(vulnType);
 
             // Simple payload injection (can be enhanced based on parameter detection)
@@ -228,7 +228,7 @@ public class PoCGenerator {
      * Template-based PoC generation (fallback)
      */
     private static String generateTemplateBasedPoC(Finding finding, IHttpRequestResponse requestResponse, IExtensionHelpers helpers) {
-        String vulnType = finding.getType().toLowerCase();
+        String vulnType = finding.getType().toLowerCase(java.util.Locale.ROOT);
 
         // Generate PoC based on vulnerability type
         if (vulnType.contains("sql") || vulnType.contains("injection")) {

@@ -982,7 +982,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             List<String> headers = reqInfo.getHeaders();
 
             for (String header : headers) {
-                String lower = header.toLowerCase();
+                String lower = header.toLowerCase(java.util.Locale.ROOT);
 
                 if (lower.startsWith("cookie:")) {
                     String cookieValue = header.substring(7).trim();

@@ -230,7 +230,7 @@ public class LoginManager {
                 .replace("{pass}", p.password == null ? "" : p.password);
 
         List<String> headers = new ArrayList<>();
-        headers.add((p.method == null ? "POST" : p.method.trim().toUpperCase()) + " " + path + " HTTP/1.1");
+        headers.add((p.method == null ? "POST" : p.method.trim().toUpperCase(java.util.Locale.ROOT)) + " " + path + " HTTP/1.1");
         headers.add("Host: " + u.getHost());
         // WAF gotcha: the gateway/WAF blocks the default Java User-Agent — always send a browser UA.
         headers.add("User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36");
@@ -269,7 +269,7 @@ public class LoginManager {
         if (u.getQuery() != null) path += "?" + u.getQuery();
 
         List<String> headers = new ArrayList<>();
-        headers.add((st.method == null ? "POST" : st.method.trim().toUpperCase()) + " " + path + " HTTP/1.1");
+        headers.add((st.method == null ? "POST" : st.method.trim().toUpperCase(java.util.Locale.ROOT)) + " " + path + " HTTP/1.1");
         headers.add("Host: " + u.getHost());
         // WAF gotcha: the gateway/WAF blocks the default Java User-Agent — always send a browser UA.
         headers.add("User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36");

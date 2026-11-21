@@ -921,7 +921,7 @@ public class AssistantPanel extends JPanel {
     /** True for access-control / IDOR / BOLA finding types (object-level authorization family). */
     private static boolean isIdorType(String type) {
         if (type == null) return false;
-        String t = type.toLowerCase();
+        String t = type.toLowerCase(java.util.Locale.ROOT);
         return t.contains("idor") || t.contains("bola") || t.contains("object reference")
                 || t.contains("object level") || t.contains("broken access control")
                 || t.contains("horizontal access");

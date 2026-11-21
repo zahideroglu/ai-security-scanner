@@ -367,7 +367,7 @@ public class Icons {
      * Get icon for button text label (replaces emoji)
      */
     public static String getTextIcon(String type) {
-        switch (type.toLowerCase()) {
+        switch (type.toLowerCase(java.util.Locale.ROOT)) {
             case "scan": return "[>]";
             case "stop": return "[X]";
             case "save": return "[S]";

@@ -1396,7 +1396,7 @@ public class SettingsPanel extends JPanel {
     /** Security rank 1..10 for a model id (lower = more secure), or 0 if not in the ranking. */
     private static int securityRank(String id) {
         if (id == null) return 0;
-        String low = id.toLowerCase();
+        String low = id.toLowerCase(java.util.Locale.ROOT);
         for (int i = 0; i < MODEL_SECURITY_RANK.length; i++) {
             if (low.contains(MODEL_SECURITY_RANK[i])) return i + 1;
         }
@@ -1457,7 +1457,7 @@ public class SettingsPanel extends JPanel {
      */
     private static String cleanProbeError(String raw) {
         if (raw == null || raw.isEmpty() || "null".equals(raw)) return I18n.t("settings.probe.err.unknown");
-        String low = raw.toLowerCase();
+        String low = raw.toLowerCase(java.util.Locale.ROOT);
         if (low.contains("timed out") || low.contains("timeout"))
             return I18n.t("settings.probe.err.timeout");
         java.util.regex.Matcher cm = java.util.regex.Pattern.compile("\\b([45]\\d\\d)\\b").matcher(raw);

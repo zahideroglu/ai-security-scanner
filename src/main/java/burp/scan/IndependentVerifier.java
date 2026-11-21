@@ -95,7 +95,7 @@ public class IndependentVerifier {
             // own object and the fresh control (the same oracle the first pass trusted — just on a new sample).
             Set<String> foreign = OwnershipOracle.foreignOwnerTokens(freshAttackBody, ownBody, freshControlBody);
             String injected = injectedId(attack.getDetail());
-            if (injected != null) foreign.remove(injected.toLowerCase());
+            if (injected != null) foreign.remove(injected.toLowerCase(java.util.Locale.ROOT));
             boolean deterministicRepro = !foreign.isEmpty();
 
             // Clean-context AI judge: sees ONLY the raw bodies, with a neutral manipulation label — never the

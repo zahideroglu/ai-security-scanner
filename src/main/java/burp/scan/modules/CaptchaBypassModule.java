@@ -118,7 +118,7 @@ public class CaptchaBypassModule implements ScanModule {
                         && t != IParameter.PARAM_MULTIPART_ATTR) continue;
                 if (CAPTCHA_PARAM.matcher(p.getName()).find()) continue; // leave the captcha field for the probes
                 if (!CRED_PARAM.matcher(p.getName()).find()) continue;
-                boolean secret = p.getName().toLowerCase().matches(".*(pass|parola|sifre|şifre|pwd).*");
+                boolean secret = p.getName().toLowerCase(java.util.Locale.ROOT).matches(".*(pass|parola|sifre|şifre|pwd).*");
                 String dummy = secret ? DUMMY_SECRET : DUMMY_ID;
                 out = b.helpers.updateParameter(out, b.helpers.buildParameter(p.getName(), dummy, p.getType()));
             }

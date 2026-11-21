@@ -165,7 +165,7 @@ public class ProReportGenerator {
 
     private String aiBusinessImpact(Finding f) {
         if (aiClient == null) return "";
-        String sev = norm(f.getEffectiveSeverity()).toLowerCase();
+        String sev = norm(f.getEffectiveSeverity()).toLowerCase(java.util.Locale.ROOT);
         if (!(sev.equals("critical") || sev.equals("high") || sev.equals("medium"))) return "";
         try {
             List<AiApiClient.Message> m = new ArrayList<>();
@@ -191,7 +191,7 @@ public class ProReportGenerator {
     }
 
     private int rank(String sev) {
-        switch (norm(sev).toLowerCase()) {
+        switch (norm(sev).toLowerCase(java.util.Locale.ROOT)) {
             case "critical": return 5;
             case "high": return 4;
             case "medium": return 3;
@@ -203,7 +203,7 @@ public class ProReportGenerator {
     private String norm(String sev) {
         if (sev == null || sev.isEmpty()) return "Info";
         String s = sev.trim();
-        return Character.toUpperCase(s.charAt(0)) + s.substring(1).toLowerCase();
+        return Character.toUpperCase(s.charAt(0)) + s.substring(1).toLowerCase(java.util.Locale.ROOT);
     }
 
     private boolean notEmpty(String s) { return s != null && !s.trim().isEmpty(); }

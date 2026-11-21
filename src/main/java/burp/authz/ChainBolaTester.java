@@ -184,6 +184,11 @@ public class ChainBolaTester {
 
             // Baseline: same consumer as B, UNCHANGED (B's own view of this endpoint).
             IHttpRequestResponse baseResp = send(c.req.getRequest(), c.req, b);
+            // The foreign-owner test below compares against this body, so it must be a REAL granted object.
+            // When B is denied on the unchanged consumer (it carried someone else's id) but granted with the
+            // injected value, the plain reading is that the injected value is B's OWN — and against a 403/404
+            // body every identity field of B's own record would look "foreign". Not provable → not a finding.
+            if (baseResp == null || oracle.verdict(baseResp.getResponse()) != AuthMatrix.Verdict.GRANTED) continue;
             String baseBody = bodyOf(baseResp);
             // Negative control: consumer with a definitely-invalid id, as B (proves the id is honoured).
             IHttpRequestResponse negResp = (invalid == null) ? null : send(invalid, c.req, b);

@@ -73,7 +73,7 @@ public class Baseline {
             b.parameters = ri.getParameters();
             b.requestHeaders = ri.getHeaders();
             for (String h : ri.getHeaders()) {
-                if (h.toLowerCase().startsWith("content-type:")) {
+                if (h.toLowerCase(java.util.Locale.ROOT).startsWith("content-type:")) {
                     b.requestContentType = h.substring(h.indexOf(':') + 1).trim();
                 }
             }
@@ -114,11 +114,11 @@ public class Baseline {
                 String mime = respInfo.getInferredMimeType();
                 String ctHeader = "";
                 for (String h : respInfo.getHeaders()) {
-                    if (h.toLowerCase().startsWith("content-type:")) { ctHeader = h.substring(h.indexOf(':') + 1).trim(); break; }
+                    if (h.toLowerCase(java.util.Locale.ROOT).startsWith("content-type:")) { ctHeader = h.substring(h.indexOf(':') + 1).trim(); break; }
                 }
                 b.responseContentType = (ctHeader.isEmpty() ? (mime == null ? "" : mime) : ctHeader);
-                b.responseIsHtml = (mime != null && mime.toLowerCase().contains("html"))
-                        || b.bodySnippet.toLowerCase().contains("<html");
+                b.responseIsHtml = (mime != null && mime.toLowerCase(java.util.Locale.ROOT).contains("html"))
+                        || b.bodySnippet.toLowerCase(java.util.Locale.ROOT).contains("<html");
             }
         } catch (Exception ignore) {
         }
@@ -144,9 +144,9 @@ public class Baseline {
 
     /** Value of a request header by name (case-insensitive), or null. */
     public String requestHeader(String name) {
-        String n = name.toLowerCase() + ":";
+        String n = name.toLowerCase(java.util.Locale.ROOT) + ":";
         for (String h : requestHeaders) {
-            if (h.toLowerCase().startsWith(n)) {
+            if (h.toLowerCase(java.util.Locale.ROOT).startsWith(n)) {
                 int c = h.indexOf(':');
                 return c >= 0 ? h.substring(c + 1).trim() : "";
             }

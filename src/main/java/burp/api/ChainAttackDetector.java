@@ -174,8 +174,8 @@ public class ChainAttackDetector {
      * Categorize endpoint based on path and content
      */
     private String categorizeEndpoint(String path, String requestBody, String responseBody) {
-        path = path.toLowerCase();
-        String content = (requestBody + " " + responseBody).toLowerCase();
+        path = path.toLowerCase(java.util.Locale.ROOT);
+        String content = (requestBody + " " + responseBody).toLowerCase(java.util.Locale.ROOT);
 
         if (path.contains("/user") || path.contains("/profile") || content.contains("user")) {
             return "user";

@@ -58,7 +58,7 @@ public class PlaybookLibrary {
             try {
                 File dir = new File(settings.getAgentPlaybookDir());
                 if (dir.isDirectory()) {
-                    File[] files = dir.listFiles((d, n) -> n.toLowerCase().endsWith(".md"));
+                    File[] files = dir.listFiles((d, n) -> n.toLowerCase(java.util.Locale.ROOT).endsWith(".md"));
                     if (files != null) {
                         for (File f : files) {
                             try {

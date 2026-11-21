@@ -86,14 +86,36 @@ public class Finding {
         this(type, severity, confidence, description, "", evidence, exploitation, remediation);
     }
 
+    /** {@code needle} as a WHOLE WORD of {@code hay}. Type matching by bare substring is how
+     *  "Missing Brute-Force Protection" (…fo<b>rce</b>…) was scored as remote code execution, 9.8 / P1. */
+    static boolean word(String hay, String needle) {
+        if (hay == null || needle == null) return false;
+        return java.util.regex.Pattern.compile(
+                "(?<![a-z0-9])" + java.util.regex.Pattern.quote(needle) + "(?![a-z0-9])").matcher(hay).find();
+    }
+
+    /** Read access to another owner's OBJECT: IDOR, BOLA (ground-truth / chain), horizontal access. */
+    static boolean isObjectAccessType(String lowerType) {
+        return lowerType.contains("idor") || lowerType.contains("insecure direct") || word(lowerType, "bola")
+                || lowerType.contains("object level") || lowerType.contains("horizontal access");
+    }
+
+    /** Function / role level access control: broken access control, privilege escalation, BFLA. */
+    static boolean isFunctionAccessType(String lowerType) {
+        return lowerType.contains("broken access control") || lowerType.contains("privilege escalation")
+                || lowerType.contains("function level") || word(lowerType, "bfla")
+                || lowerType.contains("vertical access");
+    }
+
     /**
      * Calculate CVSS score and priority based on vulnerability type and severity
      */
     private void calculateCVSSAndPriority() {
-        String lowerType = type.toLowerCase();
+        String lowerType = type.toLowerCase(java.util.Locale.ROOT);
+        boolean highClaim = severityRank(severity) >= 3;
 
         // CVSS scoring based on vulnerability type
-        if (lowerType.contains("rce") || lowerType.contains("remote code") ||
+        if (word(lowerType, "rce") || lowerType.contains("remote code") ||
             lowerType.contains("command injection") || lowerType.contains("deserialization")) {
             this.cvssScore = 9.8;
             this.priority = "P1";
@@ -102,6 +124,9 @@ public class Finding {
             this.priority = "P1";
         } else if (lowerType.contains("authentication bypass") || lowerType.contains("auth bypass")) {
             this.cvssScore = 9.0;
+            this.priority = "P1";
+        } else if (lowerType.contains("write-idor") || lowerType.contains("write idor")) {
+            this.cvssScore = 8.1;   // another owner's object can be MODIFIED (C:H/I:H)
             this.priority = "P1";
         } else if (lowerType.contains("cors") && lowerType.contains("wildcard")) {
             this.cvssScore = 7.5;
@@ -118,9 +143,12 @@ public class Finding {
         } else if (lowerType.contains("xss") || lowerType.contains("cross-site scripting")) {
             this.cvssScore = 6.1;
             this.priority = "P2";
-        } else if (lowerType.contains("idor") || lowerType.contains("insecure direct")) {
-            this.cvssScore = 6.5;
+        } else if (isObjectAccessType(lowerType)) {
+            this.cvssScore = 6.5;   // another owner's object can be READ (C:H)
             this.priority = "P2";
+        } else if (isFunctionAccessType(lowerType) || lowerType.contains("mass assignment")) {
+            this.cvssScore = 8.1;
+            this.priority = "P1";
         } else if (lowerType.contains("information disclosure") || lowerType.contains("info disclosure")) {
             this.cvssScore = 5.3;
             this.priority = "P2";
@@ -128,15 +156,16 @@ public class Finding {
             this.cvssScore = 5.3;
             this.priority = "P2";
         } else if (lowerType.contains("jwt") || lowerType.contains("weak token")) {
-            this.cvssScore = 4.3;
-            this.priority = "P3";
+            // A forged / unsigned token accepted (a High claim) is not the same as a weak-token hygiene note.
+            this.cvssScore = highClaim ? 7.4 : 4.3;
+            this.priority = highClaim ? "P1" : "P3";
         } else if (lowerType.contains("missing") && lowerType.contains("header")) {
             this.cvssScore = 4.0;
             this.priority = "P3";
         } else if (lowerType.contains("csrf")) {
             this.cvssScore = 4.3;
             this.priority = "P3";
-        } else if (lowerType.contains("captcha") || lowerType.contains("rate limit")) {
+        } else if ((lowerType.contains("captcha") || lowerType.contains("rate limit")) && !highClaim) {
             this.cvssScore = 3.7;
             this.priority = "P4";
         } else if (lowerType.contains("version disclosure") || lowerType.contains("server version")) {
@@ -144,7 +173,7 @@ public class Finding {
             this.priority = "P4";
         } else {
             // Default based on severity
-            switch (severity.toLowerCase()) {
+            switch (severity.toLowerCase(java.util.Locale.ROOT)) {
                 case "critical":
                     this.cvssScore = 9.0;
                     this.priority = "P1";
@@ -182,7 +211,7 @@ public class Finding {
      */
     public static boolean isHostScopedType(String type) {
         if (type == null) return false;
-        String t = type.toLowerCase();
+        String t = type.toLowerCase(java.util.Locale.ROOT);
         // Sensitive material carried in the URL is an app-wide property, not one
         // path's (e.g. "Authentication Token in URL" fires on every socket.io poll).
         if (t.contains("url") && (t.contains("token") || t.contains("session")
@@ -222,7 +251,7 @@ public class Finding {
         for (String pair : query.split("&")) {
             if (pair.isEmpty()) continue;
             int eq = pair.indexOf('=');
-            String name = (eq >= 0 ? pair.substring(0, eq) : pair).toLowerCase();
+            String name = (eq >= 0 ? pair.substring(0, eq) : pair).toLowerCase(java.util.Locale.ROOT);
             if (VOLATILE_PARAMS.contains(name)) continue;
             if (kept.length() > 0) kept.append('&');
             kept.append(pair);
@@ -238,7 +267,7 @@ public class Finding {
      */
     public static String evidenceSignature(String evidence) {
         if (evidence == null) return "";
-        String s = evidence.toLowerCase();
+        String s = evidence.toLowerCase(java.util.Locale.ROOT);
         s = s.replaceAll("[0-9a-f]{8,}", "");   // hex ids / tokens
         s = s.replaceAll("[0-9]+", "");          // versions / timestamps / counts
         s = s.replaceAll("\\s+", " ").trim();
@@ -254,7 +283,7 @@ public class Finding {
         if (url == null || url.isEmpty()) return "";
         try {
             String h = new java.net.URI(url).getHost();
-            if (h != null) return h.toLowerCase();
+            if (h != null) return h.toLowerCase(java.util.Locale.ROOT);
         } catch (Exception ignore) {
             // malformed URI (spaces, illegal chars) — fall back to the manual parse below
         }
@@ -268,7 +297,7 @@ public class Finding {
             if (at >= 0) s = s.substring(at + 1);
             int colon = s.indexOf(':');
             if (colon >= 0) s = s.substring(0, colon);
-            return s.toLowerCase();
+            return s.toLowerCase(java.util.Locale.ROOT);
         } catch (Exception e) {
             return "";
         }
@@ -278,7 +307,7 @@ public class Finding {
      * Assign OWASP, CWE, and NIST references based on vulnerability type
      */
     private void assignReferences() {
-        String lowerType = type.toLowerCase();
+        String lowerType = type.toLowerCase(java.util.Locale.ROOT);
 
         // SQL Injection
         if (lowerType.contains("sql injection") || lowerType.contains("sqli")) {
@@ -350,13 +379,35 @@ public class Finding {
             this.references.add("https://owasp.org/Top10/A07_2021-Identification_and_Authentication_Failures/");
             this.references.add("https://cwe.mitre.org/data/definitions/804.html");
         }
-        // IDOR
-        else if (lowerType.contains("idor") || lowerType.contains("insecure direct")) {
+        // IDOR / BOLA / horizontal access (incl. "BOLA (Ground-Truth)", "BOLA (Chain)", "Write-IDOR")
+        else if (isObjectAccessType(lowerType)) {
             this.cweId = "CWE-639";
             this.owaspCategory = "A01:2021 - Broken Access Control";
             this.references.add("https://owasp.org/Top10/A01_2021-Broken_Access_Control/");
             this.references.add("https://cwe.mitre.org/data/definitions/639.html");
             this.references.add("https://portswigger.net/web-security/access-control/idor");
+        }
+        // Function-level access control / privilege escalation
+        else if (isFunctionAccessType(lowerType)) {
+            this.cweId = "CWE-285";
+            this.owaspCategory = "A01:2021 - Broken Access Control";
+            this.references.add("https://owasp.org/Top10/A01_2021-Broken_Access_Control/");
+            this.references.add("https://cwe.mitre.org/data/definitions/285.html");
+            this.references.add("https://portswigger.net/web-security/access-control");
+        }
+        // Mass assignment
+        else if (lowerType.contains("mass assignment")) {
+            this.cweId = "CWE-915";
+            this.owaspCategory = "A08:2021 - Software and Data Integrity Failures";
+            this.references.add("https://cwe.mitre.org/data/definitions/915.html");
+            this.references.add("https://cheatsheetseries.owasp.org/cheatsheets/Mass_Assignment_Cheat_Sheet.html");
+        }
+        // Brute force / missing rate limiting
+        else if (lowerType.contains("brute") || lowerType.contains("rate limit") || lowerType.contains("guessable password")) {
+            this.cweId = "CWE-307";
+            this.owaspCategory = "A07:2021 - Identification and Authentication Failures";
+            this.references.add("https://owasp.org/Top10/A07_2021-Identification_and_Authentication_Failures/");
+            this.references.add("https://cwe.mitre.org/data/definitions/307.html");
         }
         // SSRF
         else if (lowerType.contains("ssrf")) {
@@ -454,7 +505,7 @@ public class Finding {
     // (Faz 1 extends getEffectiveSeverity(): high severity without deterministic evidence is also capped.)
     private static int severityRank(String s) {
         if (s == null) return 0;
-        switch (s.trim().toLowerCase()) {
+        switch (s.trim().toLowerCase(java.util.Locale.ROOT)) {
             case "critical": return 4;
             case "high":     return 3;
             case "medium":   return 2;
@@ -648,34 +699,45 @@ public class Finding {
      */
     public static String normalizeType(String type, String description, String evidence) {
         if (type == null || type.isEmpty()) return type;
-        String lowerType = type.toLowerCase();
-        String lowerDesc = description != null ? description.toLowerCase() : "";
-        String lowerEvidence = evidence != null ? evidence.toLowerCase() : "";
+        String lowerType = type.toLowerCase(java.util.Locale.ROOT);
+        String lowerDesc = description != null ? description.toLowerCase(java.util.Locale.ROOT) : "";
+        String lowerEvidence = evidence != null ? evidence.toLowerCase(java.util.Locale.ROOT) : "";
 
-        if (lowerType.contains("csp") || lowerDesc.contains("content-security-policy") ||
-                lowerDesc.contains("content security policy") || lowerEvidence.contains("content-security-policy"))
-            return "Missing or Weak Content-Security-Policy (CSP) Header";
-        if (lowerType.contains("frame") || lowerType.contains("clickjack") ||
-                lowerDesc.contains("x-frame-options") || lowerEvidence.contains("x-frame-options"))
-            return "Missing X-Frame-Options Header (Clickjacking Risk)";
-        if (lowerType.contains("hsts") || lowerDesc.contains("strict-transport-security") ||
-                lowerEvidence.contains("strict-transport-security"))
-            return "Missing HTTP Strict-Transport-Security (HSTS) Header";
-        if ((lowerType.contains("content-type") && lowerType.contains("nosniff")) ||
-                lowerDesc.contains("x-content-type-options") || lowerEvidence.contains("x-content-type-options"))
-            return "Missing X-Content-Type-Options Header";
-        if (lowerType.contains("referrer") || lowerDesc.contains("referrer-policy") ||
-                lowerEvidence.contains("referrer-policy"))
-            return "Missing or Weak Referrer-Policy Header";
-        if (lowerType.contains("permissions-policy") || lowerType.contains("feature-policy") ||
-                lowerDesc.contains("permissions-policy") || lowerDesc.contains("feature-policy"))
-            return "Missing Permissions-Policy Header";
-        if (lowerType.contains("security header") || lowerType.contains("missing header")) {
-            if (lowerDesc.contains("csp") || lowerEvidence.contains("csp"))
+        // Header / misconfiguration findings are specialised by the header they are about. This is done ONLY
+        // for a finding whose own type says it is a header finding. It used to run on every finding and on
+        // its description and evidence too, so any finding that merely QUOTED a response header was retitled
+        // (an access-control finding with a CSP header in its evidence became "Missing CSP Header"), and any
+        // type containing "frame" — e.g. "AI Application FRAMEwork Exposure" — became a clickjacking finding.
+        boolean headerFinding = lowerType.contains("header") || lowerType.contains("misconfig")
+                || word(lowerType, "csp") || word(lowerType, "hsts") || lowerType.contains("clickjack")
+                || lowerType.contains("x-frame") || lowerType.contains("frame-options")
+                || lowerType.contains("referrer") || lowerType.contains("permissions-policy")
+                || lowerType.contains("feature-policy") || lowerType.contains("content-security")
+                || lowerType.contains("transport security") || lowerType.contains("nosniff");
+        if (headerFinding) {
+            if (word(lowerType, "csp") || lowerType.contains("content-security")
+                    || lowerDesc.contains("content-security-policy") || lowerDesc.contains("content security policy")
+                    || lowerEvidence.contains("content-security-policy"))
                 return "Missing or Weak Content-Security-Policy (CSP) Header";
-            if (lowerDesc.contains("hsts")) return "Missing HTTP Strict-Transport-Security (HSTS) Header";
-            if (lowerDesc.contains("frame")) return "Missing X-Frame-Options Header (Clickjacking Risk)";
-            return "Missing Security Headers";
+            if (lowerType.contains("x-frame") || lowerType.contains("frame-options") || lowerType.contains("clickjack")
+                    || lowerDesc.contains("x-frame-options") || lowerEvidence.contains("x-frame-options"))
+                return "Missing X-Frame-Options Header (Clickjacking Risk)";
+            if (word(lowerType, "hsts") || lowerDesc.contains("strict-transport-security")
+                    || lowerEvidence.contains("strict-transport-security"))
+                return "Missing HTTP Strict-Transport-Security (HSTS) Header";
+            if ((lowerType.contains("content-type") && lowerType.contains("nosniff"))
+                    || lowerDesc.contains("x-content-type-options") || lowerEvidence.contains("x-content-type-options"))
+                return "Missing X-Content-Type-Options Header";
+            if (lowerType.contains("referrer") || lowerDesc.contains("referrer-policy")
+                    || lowerEvidence.contains("referrer-policy"))
+                return "Missing or Weak Referrer-Policy Header";
+            if (lowerType.contains("permissions-policy") || lowerType.contains("feature-policy")
+                    || lowerDesc.contains("permissions-policy") || lowerDesc.contains("feature-policy"))
+                return "Missing Permissions-Policy Header";
+            if (lowerType.contains("security header") || lowerType.contains("missing header")) {
+                return "Missing Security Headers";
+            }
+            return type;
         }
         if (lowerType.contains("xss")) {
             if (lowerDesc.contains("reflected")) return "Reflected Cross-Site Scripting (XSS)";

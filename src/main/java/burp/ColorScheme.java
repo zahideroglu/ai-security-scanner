@@ -92,7 +92,7 @@ public class ColorScheme {
             }
 
             // Try to check look and feel name
-            String lafName = UIManager.getLookAndFeel().getName().toLowerCase();
+            String lafName = UIManager.getLookAndFeel().getName().toLowerCase(java.util.Locale.ROOT);
             if (lafName.contains("dark") || lafName.contains("nimbus")) {
                 return true;
             }
@@ -239,7 +239,7 @@ public class ColorScheme {
     public static Color getSeverityColor(String severity) {
         if (severity == null) return SEVERITY_INFO;
 
-        switch (severity.toLowerCase()) {
+        switch (severity.toLowerCase(java.util.Locale.ROOT)) {
             case "critical":
                 return SEVERITY_CRITICAL;
             case "high":
@@ -259,7 +259,7 @@ public class ColorScheme {
     public static Color getChatColor(String sender) {
         if (sender == null) return CHAT_SYSTEM_BG;
 
-        switch (sender.toLowerCase()) {
+        switch (sender.toLowerCase(java.util.Locale.ROOT)) {
             case "user":
                 return CHAT_USER_BG;
             case "assistant":

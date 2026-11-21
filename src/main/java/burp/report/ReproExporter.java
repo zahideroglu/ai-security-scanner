@@ -56,7 +56,7 @@ public final class ReproExporter {
         if (!"GET".equalsIgnoreCase(p.method)) c.append(" -X ").append(p.method);
         for (String[] h : p.headers) {
             String name = h[0];
-            String ln = name.toLowerCase();
+            String ln = name.toLowerCase(java.util.Locale.ROOT);
             if (ln.equals("host") || ln.equals("content-length") || ln.equals("connection")) continue;
             c.append(" \\\n  -H ").append(shellQuote(name + ": " + h[1]));
         }

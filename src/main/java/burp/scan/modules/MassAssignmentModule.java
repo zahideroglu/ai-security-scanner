@@ -39,19 +39,19 @@ public class MassAssignmentModule implements ScanModule {
 
     public boolean appliesTo(Baseline b) {
         if (!isMutating(b.method)) return false;
-        String ct = b.requestContentType == null ? "" : b.requestContentType.toLowerCase();
+        String ct = b.requestContentType == null ? "" : b.requestContentType.toLowerCase(java.util.Locale.ROOT);
         return b.requestBody != null && !b.requestBody.trim().isEmpty()
                 && (ct.contains("json") || ct.contains("urlencoded") || ct.contains("form"));
     }
 
     public List<Probe> plan(Baseline b, Settings s) {
         List<Probe> probes = new ArrayList<>();
-        boolean json = b.requestContentType != null && b.requestContentType.toLowerCase().contains("json");
-        String bodyLow = b.requestBody.toLowerCase();
+        boolean json = b.requestContentType != null && b.requestContentType.toLowerCase(java.util.Locale.ROOT).contains("json");
+        String bodyLow = b.requestBody.toLowerCase(java.util.Locale.ROOT);
         for (String[] kv : PROPS) {
             String key = kv[0];
             // Only INJECT properties the request does not already carry.
-            if (bodyLow.contains("\"" + key.toLowerCase() + "\"") || bodyLow.matches("(?s).*\\b" + Pattern.quote(key.toLowerCase()) + "=.*")) {
+            if (bodyLow.contains("\"" + key.toLowerCase(java.util.Locale.ROOT) + "\"") || bodyLow.matches("(?s).*\\b" + Pattern.quote(key.toLowerCase(java.util.Locale.ROOT)) + "=.*")) {
                 continue;
             }
             String newBody = inject(b.requestBody.trim(), key, kv[1], json);

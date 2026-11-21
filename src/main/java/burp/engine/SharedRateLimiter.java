@@ -28,8 +28,8 @@ public final class SharedRateLimiter {
     private static final long ONE_MINUTE_NANOS = 60_000_000_000L;
 
     private final Object lock = new Object();
-    private final int maxPerMinute;
-    private final long minIntervalNanos;                          // per-second smoothing
+    private volatile int maxPerMinute;                            // live-reconfigurable (Settings → Save)
+    private volatile long minIntervalNanos;                       // per-second smoothing
     private final ArrayDeque<Long> window = new ArrayDeque<>();   // grant timestamps (nanos) within the last 60s
     private long nextSlotNanos = 0L;                              // earliest the next grant may happen
     private long slowModeUntilNanos = 0L;                         // while now < this, add slowModeExtraNanos
@@ -47,10 +47,29 @@ public final class SharedRateLimiter {
         this.minIntervalNanos = 1_000_000_000L / rps;
     }
 
-    /** Block until a slot is free under BOTH the per-minute budget and per-second spacing, then reserve it. */
+    /** Apply new limits to the RUNNING limiter (the user changed them in Settings); takes effect on the
+     *  next grant. Non-positive values keep the current setting. */
+    public void reconfigure(int requestsPerMinute, int requestsPerSecond) {
+        synchronized (lock) {
+            if (requestsPerMinute > 0) this.maxPerMinute = requestsPerMinute;
+            if (requestsPerSecond > 0) this.minIntervalNanos = 1_000_000_000L / requestsPerSecond;
+        }
+    }
+
+    /**
+     * Block until a slot is free under BOTH the per-minute budget and per-second spacing, then reserve it.
+     *
+     * @throws java.util.concurrent.CancellationException if the calling thread is interrupted while it
+     *         waits (a scan being stopped). The request must then NOT be sent — callers already treat an
+     *         exception around a send as "not sent". Previously the interrupt was swallowed and the loop
+     *         spun under the global lock, after which the request went out anyway.
+     */
     public void acquire() {
         synchronized (lock) {
             while (true) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new java.util.concurrent.CancellationException("rate-limiter wait interrupted");
+                }
                 long now = System.nanoTime();
                 // Age out timestamps older than 60s from the sliding window.
                 while (!window.isEmpty() && now - window.peekFirst() >= ONE_MINUTE_NANOS) {
@@ -97,7 +116,8 @@ public final class SharedRateLimiter {
     // risking escalation to a firewall IP ban.
 
     private static final long STALL_NANOS = 20_000_000_000L;          // a response >=20s ≈ WAF blackhole
-    private static final long WAF_COOLDOWN_NANOS = 15L * 60_000_000_000L; // halt a tripped host ~15 min
+    /** How long a tripped host stays halted (~15 min). Package-visible so a test can shorten it. */
+    long wafCooldownNanos = 15L * 60_000_000_000L;
 
     private final Map<String, HostState> hosts = new ConcurrentHashMap<>();
     private volatile int wafThreshold = 3;
@@ -122,17 +142,24 @@ public final class SharedRateLimiter {
     }
 
     /**
-     * Feed every target response here. Detects WAF block signals (no response / stall / block page /
-     * 403-429-503), slows on the first and trips (halts) the host on the {@code wafThreshold}-th.
-     * A clean response decays the counter so isolated blips don't accumulate.
+     * Feed every target response here. Detects signs that the target's DEFENCES are reacting to the scan —
+     * no response / stall / a WAF block page / 429 / 503 — slows on the first and trips (halts) the host on
+     * the {@code wafThreshold}-th. A clean response decays the counter so isolated blips don't accumulate.
+     *
+     * <p>A plain <b>403 is NOT a signal</b>. For an access-control tester a 403 is the application correctly
+     * denying a foreign object — the expected answer on a secure target. Counting it made a well-protected
+     * application trip its own breaker after three denials and silently end the scan with "0 findings".
+     * A 403 counts only when its body is a WAF/security-gateway block page
+     * ({@link burp.scan.Signals#looksLikeWafBlock}). Consequence: a WAF that blocks with a bare 403 and no
+     * recognisable page is not detected here; the proactive per-minute ceiling is the protection for that.
      *
      * @return true iff THIS result just tripped the host (caller should log the halt once).
      */
     public boolean noteResult(String host, int status, long respTimeMs, String bodySnippet) {
         if (host == null) return false;
-        boolean signal = status == 0 || status == 403 || status == 429 || status == 503
+        boolean signal = status == 0 || status == 429 || status == 503
                 || respTimeMs >= STALL_NANOS / 1_000_000L
-                || (bodySnippet != null && burp.scan.Signals.looksLikeBlockPage(bodySnippet));
+                || burp.scan.Signals.looksLikeWafBlock(bodySnippet);
         HostState st = hosts.computeIfAbsent(host, k -> new HostState());
         synchronized (st) {
             if (!signal) {
@@ -144,7 +171,8 @@ public final class SharedRateLimiter {
                 enterSlowMode(slowExtraMillis, 60_000L);        // proactive: widen spacing on first sign
             }
             if (st.blockSignals >= wafThreshold && System.nanoTime() >= st.trippedUntilNanos) {
-                st.trippedUntilNanos = System.nanoTime() + WAF_COOLDOWN_NANOS; // halt this host
+                st.trippedUntilNanos = System.nanoTime() + wafCooldownNanos; // halt this host
+                st.blockSignals = 0; // after the cool-down the host starts clean: a re-trip needs fresh evidence
                 return true;
             }
             return false;

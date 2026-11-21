@@ -239,7 +239,7 @@ public class AITestingAgent {
                     test.payload = testJson.optString("payload", "");
                     test.expectedBehavior = testJson.optString("expectedBehavior", "");
                     test.vulnerableIf = testJson.optString("vulnerableIf", "");
-                    test.location = testJson.optString("location", "param").toLowerCase();
+                    test.location = testJson.optString("location", "param").toLowerCase(java.util.Locale.ROOT);
 
                     plan.tests.add(test);
                 }
@@ -298,7 +298,7 @@ public class AITestingAgent {
     public byte[] buildModifiedRequest(IHttpRequestResponse base, PlannedTest test) throws Exception {
         IRequestInfo info = helpers.analyzeRequest(base);
         byte[] req = base.getRequest();
-        String loc = test.location != null ? test.location.toLowerCase() : "param";
+        String loc = test.location != null ? test.location.toLowerCase(java.util.Locale.ROOT) : "param";
         List<String> headers = new ArrayList<>(info.getHeaders());
         byte[] body = java.util.Arrays.copyOfRange(req, info.getBodyOffset(), req.length);
 
@@ -337,7 +337,7 @@ public class AITestingAgent {
                 List<String> out = new ArrayList<>();
                 boolean replaced = false;
                 for (String h : headers) {
-                    if (h.toLowerCase().startsWith(hname.toLowerCase() + ":")) {
+                    if (h.toLowerCase(java.util.Locale.ROOT).startsWith(hname.toLowerCase(java.util.Locale.ROOT) + ":")) {
                         // empty payload => drop the header entirely (e.g. remove Authorization)
                         if (test.payload != null && !test.payload.isEmpty()) {
                             out.add(hname + ": " + test.payload);
@@ -355,7 +355,7 @@ public class AITestingAgent {
             case "jwt": {
                 List<String> out = new ArrayList<>();
                 for (String h : headers) {
-                    if (h.toLowerCase().startsWith("authorization:")) {
+                    if (h.toLowerCase(java.util.Locale.ROOT).startsWith("authorization:")) {
                         out.add("Authorization: Bearer " + test.payload);
                     } else {
                         out.add(h);
@@ -446,7 +446,7 @@ public class AITestingAgent {
                 .getJSONObject("message")
                 .getString("content");
 
-            return content.toLowerCase().contains("yes");
+            return content.toLowerCase(java.util.Locale.ROOT).contains("yes");
 
         } catch (Exception e) {
             return false;
@@ -487,8 +487,8 @@ public class AITestingAgent {
                 .getString("content");
 
             analysis.summary = content;
-            analysis.additionalTestsNeeded = content.toLowerCase().contains("additional") ||
-                                           content.toLowerCase().contains("more tests");
+            analysis.additionalTestsNeeded = content.toLowerCase(java.util.Locale.ROOT).contains("additional") ||
+                                           content.toLowerCase(java.util.Locale.ROOT).contains("more tests");
 
         } catch (Exception e) {
             analysis.summary = "Error analyzing results: " + e.getMessage();
@@ -501,7 +501,7 @@ public class AITestingAgent {
      * Determine severity based on attack type
      */
     private String determineSeverity(String attackType) {
-        switch (attackType.toLowerCase()) {
+        switch (attackType.toLowerCase(java.util.Locale.ROOT)) {
             case "business logic":
                 return "Critical";
             case "idor":

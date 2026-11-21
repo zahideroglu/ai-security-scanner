@@ -56,7 +56,7 @@ public class ParamMiningTester {
         try {
             IRequestInfo ri = helpers.analyzeRequest(base);
             Set<String> existing = new HashSet<>();
-            for (IParameter p : ri.getParameters()) existing.add(p.getName().toLowerCase());
+            for (IParameter p : ri.getParameters()) existing.add(p.getName().toLowerCase(java.util.Locale.ROOT));
 
             byte[] baseResp = base.getResponse();
             if (baseResp == null) {
@@ -72,7 +72,7 @@ public class ParamMiningTester {
             for (String raw : params) {
                 if (n >= CAP) break;
                 String name = raw == null ? "" : raw.trim().replaceAll("[^A-Za-z0-9_\\-]", "");
-                if (name.isEmpty() || existing.contains(name.toLowerCase()) || !done.add(name.toLowerCase())) continue;
+                if (name.isEmpty() || existing.contains(name.toLowerCase(java.util.Locale.ROOT)) || !done.add(name.toLowerCase(java.util.Locale.ROOT))) continue;
                 String val = valueFor(name);
                 if (limiter != null) limiter.acquire();
                 byte[] req = helpers.addParameter(base.getRequest(),
@@ -135,7 +135,7 @@ public class ParamMiningTester {
     }
 
     private String valueFor(String name) {
-        String n = name.toLowerCase();
+        String n = name.toLowerCase(java.util.Locale.ROOT);
         if (n.contains("admin") || n.contains("role")) return "admin";
         if (n.startsWith("is") || n.startsWith("can") || n.startsWith("has") || n.contains("debug")
                 || n.contains("internal") || n.contains("verbose") || n.contains("test") || n.contains("preview")

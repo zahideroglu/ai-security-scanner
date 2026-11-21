@@ -112,17 +112,29 @@ public class ScanManager {
         }
     }
 
-    /** Explicit two-body BOLA judgment (authz matrix V3, where bodies come from role replays). */
+    /**
+     * Two-body judgment for the authorization matrix (V3): the SAME request was replayed under two different
+     * identities, and {@code negativeControlBody} is what an anonymous caller received. This is a
+     * SESSION-SWAP comparison, so it must not go through the id-swap gate (which reads "same body" as "the
+     * caller's own data" and therefore refuted exactly the cases where a second identity received the first
+     * one's object). The session-swap judge is deterministic and needs no AI.
+     */
     private void aiJudgeAccess(Finding f, String manipulation, String baselineBody, String manipulatedBody,
                                String negativeControlBody) {
-        if (f == null || !aiReady()) return;
+        if (f == null) return;
         try {
-            burp.ai.AIFalsePositiveFilter filter =
-                    new burp.ai.AIFalsePositiveFilter(aiClient, helpers, stdout, stderr);
-            applyVerdict(f, filter.judgeAccessControlConsensus(f.getType(), manipulation, baselineBody,
-                    manipulatedBody, negativeControlBody, null));
+            burp.ai.AIFalsePositiveFilter.ValidationResult r = burp.ai.AIFalsePositiveFilter.judgeSessionSwap(
+                    baselineBody, manipulatedBody, negativeControlBody);
+            applyVerdict(f, r);
+            if (r.isValidVulnerability && r.needsManualReview) {
+                // Two identities received the same personal object. Without ownership ground truth the matrix
+                // cannot rule out a legitimately shared object, so this is a lead to verify, not a proof.
+                f.setOracleVerdict(burp.Finding.OracleVerdict.INCONCLUSIVE);
+                f.setNeedsReview(true);
+                f.setConfidence(Math.min(f.getConfidence(), 0.5));
+            }
         } catch (Exception e) {
-            // fail-open
+            // leave the finding on its deterministic matrix verdict
         }
     }
 
@@ -152,15 +164,17 @@ public class ScanManager {
                 appendAiNote(f, "AI kararsız (bölünmüş oy) — manuel inceleme önerilir: " + why);
                 return;
             }
+            // Say who decided: a deterministic rule ("Deterministik kapı: …") is not an AI opinion.
+            String who = why.startsWith("Deterministik kapı") ? "Kural" : "AI";
             f.setFalsePositive(true);
             f.setOracleVerdict(burp.Finding.OracleVerdict.REFUTED);
             if (r.confidence > 0) f.setConfidence(Math.min(f.getConfidence(), r.confidence));
-            appendAiNote(f, "AI: olası FALSE POSITIVE — " + why);
-            if (stdout != null) stdout.println("[AI] FP işaretlendi: " + f.getType() + " — " + why);
+            appendAiNote(f, who + ": olası FALSE POSITIVE — " + why);
+            if (stdout != null) stdout.println("[" + who + "] FP işaretlendi: " + f.getType() + " — " + why);
         } else {
             f.setOracleVerdict(burp.Finding.OracleVerdict.CONFIRMED);
             if (r.confidence > 0) f.setConfidence(r.confidence);
-            appendAiNote(f, "AI doğrulaması: " + why
+            appendAiNote(f, (why.startsWith("Deterministik kapı") ? "Kural değerlendirmesi: " : "AI doğrulaması: ") + why
                     + (r.exploitability != null && !r.exploitability.isEmpty()
                     ? " (exploitability: " + r.exploitability + ")" : ""));
             if (r.needsManualReview) appendAiNote(f, "AI: manuel inceleme önerilir");
@@ -170,7 +184,7 @@ public class ScanManager {
     /** Deterministic, factual passive findings the AI must NOT be allowed to flip to false-positive. */
     private boolean isFactualPassiveType(String type) {
         if (type == null) return false;
-        String t = type.toLowerCase();
+        String t = type.toLowerCase(java.util.Locale.ROOT);
         return t.contains("security misconfiguration")     // missing headers / cookie flags
                 || t.contains("information disclosure")     // server/x-powered-by banner, stack trace
                 || t.contains("transport security")         // http->https
@@ -290,14 +304,14 @@ public class ScanManager {
 
     private boolean isAccessControlType(String type) {
         if (type == null) return false;
-        String t = type.toLowerCase();
+        String t = type.toLowerCase(java.util.Locale.ROOT);
         return t.contains("idor") || t.contains("bola") || t.contains("access control")
                 || t.contains("broken access") || t.contains("object");
     }
 
     private boolean isHighSeverity(String sev) {
         if (sev == null) return false;
-        String s = sev.trim().toLowerCase();
+        String s = sev.trim().toLowerCase(java.util.Locale.ROOT);
         return s.equals("critical") || s.equals("high");
     }
 
@@ -992,12 +1006,12 @@ public class ScanManager {
             java.util.Map<String, MultiSessionTester.UserSession> bestByRole = new java.util.LinkedHashMap<>();
             for (MultiSessionTester.UserSession s : mtester.getSessions()) {
                 if (s == null || s.roleName == null) continue;
-                String key = s.roleName.toLowerCase();
+                String key = s.roleName.toLowerCase(java.util.Locale.ROOT);
                 MultiSessionTester.UserSession cur = bestByRole.get(key);
                 if (cur == null || fresherSession(s, cur)) bestByRole.put(key, s);
             }
             for (MultiSessionTester.UserSession s : bestByRole.values()) {
-                if (seenRoleNames.add(s.roleName.toLowerCase())) {
+                if (seenRoleNames.add(s.roleName.toLowerCase(java.util.Locale.ROOT))) {
                     roles.add(s);
                     boolean fromLogin = s.description != null && s.description.contains("login-profili");
                     l.onStageProgress(burp.engine.DetectionStage.RECON,
@@ -1017,7 +1031,7 @@ public class ScanManager {
                 found.size() + " aday oturum history'den çıkarıldı (host=" + host + ")");
         for (burp.authz.SessionHarvester.DiscoveredRole dr : found) {
             if (dr.session == null || dr.session.roleName == null) continue;
-            if (seenRoleNames.contains(dr.session.roleName.toLowerCase())) continue; // a manual role wins
+            if (seenRoleNames.contains(dr.session.roleName.toLowerCase(java.util.Locale.ROOT))) continue; // a manual role wins
             globalRateLimiter.acquire();
             burp.authz.SessionHarvester.Validity v = harvester.checkValidity(dr, mtester);
             dr.validity = v;
@@ -1030,7 +1044,7 @@ public class ScanManager {
                 continue;
             }
             roles.add(dr.session);
-            seenRoleNames.add(dr.session.roleName.toLowerCase());
+            seenRoleNames.add(dr.session.roleName.toLowerCase(java.util.Locale.ROOT));
             boolean verified = (v == burp.authz.SessionHarvester.Validity.VALID);
             display.add(new burp.authz.AuthMatrixPanel.IdentityInfo(dr.session.roleName, toks,
                     "history · " + (verified ? "doğrulandı" : "doğrulanamadı (hedef yanıt vermedi/5xx)")
@@ -1094,7 +1108,7 @@ public class ScanManager {
                 for (burp.authz.SessionHarvester.DiscoveredRole dr : found) {
                     if (dr.session == null || dr.session.roleName == null) continue;
                     globalRateLimiter.acquire();
-                    if (harvester.validate(dr, mtester) && seenRole.add(dr.session.roleName.toLowerCase())) {
+                    if (harvester.validate(dr, mtester) && seenRole.add(dr.session.roleName.toLowerCase(java.util.Locale.ROOT))) {
                         valid.add(dr); sessions.add(dr.session);
                     }
                 }
@@ -1102,9 +1116,18 @@ public class ScanManager {
                 //     owned objects — they attack the history identities' objects).
                 java.util.List<String> extraAttackers = new java.util.ArrayList<>();
                 if (mtester != null && mtester.getSessions() != null) {
+                    // One session per role, the FRESHEST (a login-profile session over a manual one, then the
+                    // latest). Minted sessions accumulate across campaigns, and taking whichever came first in
+                    // map order could replay a token a later login had already invalidated → silent "no findings".
+                    java.util.Map<String, MultiSessionTester.UserSession> bestByRole = new java.util.LinkedHashMap<>();
                     for (MultiSessionTester.UserSession s : mtester.getSessions()) {
                         if (s == null || s.roleName == null) continue;
-                        if (seenRole.add(s.roleName.toLowerCase())) { sessions.add(s); extraAttackers.add(s.roleName); }
+                        String key = s.roleName.toLowerCase(java.util.Locale.ROOT);
+                        MultiSessionTester.UserSession cur = bestByRole.get(key);
+                        if (cur == null || fresherSession(s, cur)) bestByRole.put(key, s);
+                    }
+                    for (MultiSessionTester.UserSession s : bestByRole.values()) {
+                        if (seenRole.add(s.roleName.toLowerCase(java.util.Locale.ROOT))) { sessions.add(s); extraAttackers.add(s.roleName); }
                     }
                 }
 
@@ -1205,15 +1228,28 @@ public class ScanManager {
                 if (model.roles.size() >= 2 && model.totalObjects() > 0) {
                     burp.authz.ScenarioAccessTester tester = new burp.authz.ScenarioAccessTester(
                             callbacks, helpers, mtester, aiClient, globalRateLimiter, stdout, stderr);
+                    // Which roles are known to be which account: two login profiles with different usernames
+                    // are certainly two different accounts (the tester needs that to tell a cross-owner access
+                    // from one account simply reading its own data through a second session).
+                    java.util.Map<String, String> accountKeys = new java.util.HashMap<>();
+                    for (burp.authz.LoginProfile lp : settings.getLoginProfiles()) {
+                        if (lp != null && lp.roleName != null && lp.username != null && !lp.username.trim().isEmpty()) {
+                            accountKeys.put(lp.roleName, lp.username.trim());
+                        }
+                    }
+                    tester.setAccountKeys(accountKeys);
                     java.util.List<Finding> findings = tester.run(model, sessions, includeMutating, l);
+                    int review = 0;
                     for (Finding f : findings) {
-                        if (f.isFalsePositive()) fp++; else real++;
+                        if (f.isFalsePositive()) fp++; else if (f.isNeedsReview()) review++; else real++;
                         reportFindingDeduped(seed, f, "scenario-bola", "Ground-Truth BOLA", seen);
                     }
                     l.onStageComplete(burp.engine.DetectionStage.EXECUTE,
                             burp.engine.StageResult.ok(burp.engine.DetectionStage.EXECUTE,
-                                    findings.size() + " çapraz-sahip aday (" + model.roles.size() + " kimlik)"));
-                    stdout.println("[✓] Ground-truth BOLA hunt: " + findings.size() + " candidates, " + real + " real");
+                                    real + " doğrulanmış çapraz-sahip erişim · " + review + " incelenecek · "
+                                            + fp + " elendi (" + model.roles.size() + " kimlik)"));
+                    stdout.println("[✓] Ground-truth BOLA hunt: " + real + " confirmed, " + review
+                            + " needs-review, " + fp + " refuted");
                 } else {
                     l.onStageComplete(burp.engine.DetectionStage.EXECUTE,
                             burp.engine.StageResult.ok(burp.engine.DetectionStage.EXECUTE,
@@ -1374,7 +1410,7 @@ public class ScanManager {
                 if (ui != null) ui.prepareSiteScan((host == null ? "?" : host) + " · AI uygulama yüzeyi", 1);
                 burp.engine.StageListener l = (ui != null) ? ui : new burp.engine.LoggingStageListener(stdout);
                 l.onStageStart(burp.engine.DetectionStage.RECON);
-                if (host != null && aiFwProbedHosts.add(host.toLowerCase())) {
+                if (host != null && aiFwProbedHosts.add(host.toLowerCase(java.util.Locale.ROOT))) {
                     burp.recon.AiFrameworkProbe fwp = new burp.recon.AiFrameworkProbe(callbacks, helpers, stdout);
                     java.util.Set<String> seen = new java.util.HashSet<>();
                     for (Finding f : fwp.probe(seed, globalRateLimiter, l)) {
@@ -1841,7 +1877,7 @@ public class ScanManager {
     private void runWorkflowAnalysis(IHttpRequestResponse message, String tabId, burp.engine.StageListener listener) {
         if (!aiReady()) return;
         try {
-            String path = helpers.analyzeRequest(message).getUrl().getPath().toLowerCase();
+            String path = helpers.analyzeRequest(message).getUrl().getPath().toLowerCase(java.util.Locale.ROOT);
             boolean isBusinessLogic = path.contains("/auth") || path.contains("/login") ||
                     path.contains("/user") || path.contains("/profile") ||
                     path.contains("/cart") || path.contains("/order") || path.contains("/checkout") ||
@@ -1899,7 +1935,7 @@ public class ScanManager {
     private boolean isStaticAsset(IRequestInfo ri, byte[] response) {
         String path = ri.getUrl().getPath();
         if (path == null) path = "/";
-        if (path.toLowerCase().matches(
+        if (path.toLowerCase(java.util.Locale.ROOT).matches(
                 ".*\\.(js|mjs|css|png|jpg|jpeg|gif|bmp|tif|tiff|svg|ico|webp|avif|vsf|"
                 + "woff|woff2|ttf|otf|eot|map|mp4|mp3|wav|ogg|avi|mov|webm|pdf|zip|gz|rar)$")) {
             return true;
@@ -1908,7 +1944,7 @@ public class ScanManager {
             try {
                 String mime = helpers.analyzeResponse(response).getInferredMimeType();
                 if (mime != null) {
-                    String mm = mime.toLowerCase();
+                    String mm = mime.toLowerCase(java.util.Locale.ROOT);
                     if (mm.contains("image") || mm.equals("jpeg") || mm.equals("png") || mm.equals("gif")
                             || mm.equals("css") || mm.equals("script") || mm.equals("font")
                             || mm.equals("video") || mm.equals("sound")) {
@@ -1949,7 +1985,7 @@ public class ScanManager {
         if (url == null || url.isEmpty()) return "";
         try {
             String h = new java.net.URI(url).getHost();
-            return h == null ? "" : h.toLowerCase();
+            return h == null ? "" : h.toLowerCase(java.util.Locale.ROOT);
         } catch (Exception e) {
             return "";
         }

@@ -82,7 +82,7 @@ public class AiEndpointDiscoverer {
                         IRequestInfo r = helpers.analyzeRequest(h);
                         if (!host.equalsIgnoreCase(r.getUrl().getHost())) continue;
                         observed.add(r.getUrl().getPath());
-                        if (h.getResponse() != null && r.getUrl().getPath().toLowerCase().endsWith(".js")) {
+                        if (h.getResponse() != null && r.getUrl().getPath().toLowerCase(java.util.Locale.ROOT).endsWith(".js")) {
                             extractJsPaths(bodyOf(h), jsPaths);
                         }
                     } catch (Exception ignore) {

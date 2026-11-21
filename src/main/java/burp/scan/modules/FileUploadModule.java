@@ -26,7 +26,7 @@ public class FileUploadModule implements ScanModule {
     public boolean isEnabled(Settings s) { return s.isFileUploadTestEnabled(); }
 
     public boolean appliesTo(Baseline b) {
-        String ct = b.requestContentType == null ? "" : b.requestContentType.toLowerCase();
+        String ct = b.requestContentType == null ? "" : b.requestContentType.toLowerCase(java.util.Locale.ROOT);
         return ct.contains("multipart/form-data")
                 && b.requestBody != null && b.requestBody.contains("filename=");
     }
@@ -58,7 +58,7 @@ public class FileUploadModule implements ScanModule {
         for (ProbeResult r : results) {
             if (r.probe == null || !r.ok() || !"File Upload".equals(r.probe.attackType)) continue;
             String raw = r.bodySnippet == null ? "" : r.bodySnippet;
-            String body = raw.toLowerCase();
+            String body = raw.toLowerCase(java.util.Locale.ROOT);
             // A WAF/deny page means the upload demonstrably did NOT succeed → suppress.
             if (Signals.looksLikeBlockPage(raw)) continue;
             boolean rejected = body.contains("not allowed") || body.contains("invalid file")
@@ -71,7 +71,7 @@ public class FileUploadModule implements ScanModule {
             // retrieval path (execution still unproven). A bare 200 that is structurally identical to the
             // safe baseline (which already returned 200) is NOT evidence — downgrade to an unconfirmed Low.
             String markStem = r.probe.tag == null ? MARK : String.valueOf(r.probe.tag);
-            boolean reflected = body.contains(MARK) || (markStem != null && body.contains(markStem.toLowerCase()));
+            boolean reflected = body.contains(MARK) || (markStem != null && body.contains(markStem.toLowerCase(java.util.Locale.ROOT)));
 
             // Accepting a dangerous, server-executable extension (where the safe baseline used a normal name)
             // IS the finding. Reflection of the marker proves a retrieval path → High; otherwise the

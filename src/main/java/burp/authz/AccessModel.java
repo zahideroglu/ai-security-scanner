@@ -35,7 +35,7 @@ public class AccessModel {
             this.location = location; this.param = param; this.request = request;
         }
 
-        public String key() { return type.toLowerCase() + "|" + id; }
+        public String key() { return type.toLowerCase(java.util.Locale.ROOT) + "|" + id; }
     }
 
     public final Map<String, List<OwnedObject>> ownedByRole = new LinkedHashMap<>();

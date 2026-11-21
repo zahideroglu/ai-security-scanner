@@ -101,7 +101,7 @@ public class OpenApiImporter {
                     if (!item.has(m)) continue;
                     boolean body = !"get".equals(m) && !"delete".equals(m);
                     out.add(new SyntheticHttpRequestResponse(
-                            buildRequest(m.toUpperCase(), full, svc.getHost(), body), svc));
+                            buildRequest(m.toUpperCase(java.util.Locale.ROOT), full, svc.getHost(), body), svc));
                     if (out.size() >= MAX_ENDPOINTS) {
                         if (stdout != null) stdout.println("[OpenAPI] " + MAX_ENDPOINTS + " endpoint sınırına ulaşıldı, kırpıldı.");
                         return out;

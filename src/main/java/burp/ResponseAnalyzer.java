@@ -140,7 +140,7 @@ public class ResponseAnalyzer {
      */
     private ScanResult fallbackParse(String content) {
         List<Finding> findings = new ArrayList<>();
-        String lowerContent = content.toLowerCase();
+        String lowerContent = content.toLowerCase(java.util.Locale.ROOT);
 
         // Only look for definitive patterns - no speculation
 
@@ -204,7 +204,7 @@ public class ResponseAnalyzer {
      * Normalize severity strings
      */
     private String normalizeSeverity(String severity) {
-        String lower = severity.toLowerCase();
+        String lower = severity.toLowerCase(java.util.Locale.ROOT);
         
         if (lower.contains("critical")) return "Critical";
         if (lower.contains("high")) return "High";
@@ -219,12 +219,12 @@ public class ResponseAnalyzer {
      * Validate finding against enabled types
      */
     public boolean isTypeEnabled(Finding finding, Map<String, Boolean> enabledTypes) {
-        String type = finding.getType().toLowerCase();
+        String type = finding.getType().toLowerCase(java.util.Locale.ROOT);
         
         for (Map.Entry<String, Boolean> entry : enabledTypes.entrySet()) {
             if (!entry.getValue()) continue;
             
-            String enabledType = entry.getKey().toLowerCase();
+            String enabledType = entry.getKey().toLowerCase(java.util.Locale.ROOT);
             if (type.contains(enabledType) || enabledType.contains(type)) {
                 return true;
             }

@@ -38,7 +38,7 @@ public final class RequestKit {
         boolean hasUa = false;
         for (int i = 1; i < baseHeaders.size(); i++) {
             String h = baseHeaders.get(i);
-            String low = h.toLowerCase();
+            String low = h.toLowerCase(java.util.Locale.ROOT);
             if (dropAuth && (low.startsWith("cookie:") || low.startsWith("authorization:"))) continue;
             if (low.startsWith("content-length:") || low.startsWith("content-type:")) continue;
             if (low.startsWith("user-agent:")) hasUa = true;
