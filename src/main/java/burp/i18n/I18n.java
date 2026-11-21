@@ -679,6 +679,8 @@ public final class I18n {
         put("copilot.status.huntResumed", "Avlama sürdürüldü.", "Hunting resumed.");
         put("copilot.status.huntPaused", "Avlama duraklatıldı — aynı butonla ('Avlamayı Sürdür') devam edin.", "Hunting paused — continue with the same button ('Resume Hunting').");
         put("copilot.status.runningInDetection", "Detection sekmesinde çalışıyor: {0}", "Running in the Detection tab: {0}");
+        put("copilot.status.cancelled", "İptal edildi (agresif test onayı verilmedi).", "Cancelled (intrusive-test confirmation was declined).");
+        put("copilot.status.heuristicOff", "Deterministik modül katmanı kapalı (varsayılan: yalnız AI). Bu uç için 'Test et' ile AI avını çalıştırın ya da katmanı Ayarlar'dan açın.", "The deterministic module layer is off (default: AI-only). Run the AI hunt with 'Test' for this endpoint, or enable the layer in Settings.");
         // ---- AssistantPanel.java — IDOR enrichment ----
         put("copilot.idor.role", "Copilot · IDOR", "Copilot · IDOR");
         put("copilot.btn.explainIdor", "🤖 IDOR'u açıkla", "🤖 Explain IDOR");
@@ -800,6 +802,8 @@ public final class I18n {
         put("dialog.common.proceed", "Devam edilsin mi?", "Proceed?");
         put("dialog.testenv.message", "AGRESİF MOD — durum-değiştiren istekler (POST/PUT/DELETE) gönderilsin mi?\nBunlar hedefte veri oluşturabilir / değiştirebilir / silebilir ve YALNIZCA izole bir\nTEST ORTAMINDA güvenlidir.\n\nEVET  = burası bir test ortamı, agresif test yap.\nHAYIR = güvenli / salt-okunur modda devam et (yalnız GET/HEAD/OPTIONS).", "AGGRESSIVE MODE — send state-changing requests (POST/PUT/DELETE)?\nThese may create / modify / delete data on the target and are safe ONLY in an isolated\nTEST ENVIRONMENT.\n\nYES = this is a test environment, run aggressive tests.\nNO  = continue in safe / read-only mode (GET/HEAD/OPTIONS only).");
         put("dialog.testenv.title", "Test Ortamı Onayı (agresif test)", "Test Environment Confirmation (aggressive testing)");
+        put("dialog.scope.title", "Kapsam Dışı Hedef", "Target Out of Scope");
+        put("dialog.scope.outOfScope", "'{0}' Burp hedef kapsamında (Target → Scope) DEĞİL.\n\nBu tarama o host'un tamamına aktif istek gönderir. Yalnızca test etmeye yetkili olduğunuz\nbir hedefse devam edin.\n\nYine de taransın mı?", "'{0}' is NOT in Burp's target scope (Target → Scope).\n\nThis scan sends active requests to that whole host. Continue only if you are authorized\nto test it.\n\nScan it anyway?");
         put("dialog.intrusive.test.bruteforce", "Login Brute Force", "Login Brute Force");
         put("dialog.intrusive.test.fileupload", "File Upload", "File Upload");
         put("dialog.intrusive.test.ssrf", "Aktif SSRF (localhost / cloud metadata)", "Active SSRF (localhost / cloud metadata)");
@@ -998,7 +1002,8 @@ public final class I18n {
         put("f.sat.writeidor.ev", "attacker={0} | victim={1} | {2} object={3} | {4}", "attacker={0} | victim={1} | {2} object={3} | {4}");
         put("f.sat.writeidor.exp", "Kurbanın değiştirme isteğini (kendi gövdesiyle, idempotent) saldırganın oturumuyla tekrar oynatın; geçerli id'de 2xx ama geçersiz id'de ret → yazma yetkisi başka sahibin nesnesinde atlanıyor.", "Replay the victim's mutating request (its own body, idempotent) with the attacker's session; 2xx on the valid id but denied on an invalid id proves the write authorization is missing on another owner's object.");
         put("f.sat.writeidor.rem", "Sunucu tarafında her DEĞİŞTİRME (PUT/PATCH/DELETE) işleminde nesne-başına sahiplik yetkisini zorunlu kılın; istemciden gelen id'ye tek başına güvenmeyin.", "Enforce per-object ownership authorization on every mutating operation (PUT/PATCH/DELETE) server-side; never trust the client-supplied id alone.");
-        put("f.sat.writeidor.note", "Replay idempotent (kurbanın kendi gövdesi) — veri değiştirilmedi; yalnızca yazma yetkisinin atlandığı kanıtlandı.", "Idempotent replay (victim's own body) — no data was changed; only the missing write-authorization was proven.");
+        put("f.sat.writeidor.note", "Kurbanın daha önce gönderdiği gövde aynen yeniden gönderildi. Uç zafiyetliyse nesne bu (belki eski) gövdeyle yeniden yazılmış olabilir; bu test yalnız test ortamı onayıyla çalışır.", "The body the victim had previously sent was re-sent unchanged. If the endpoint is vulnerable, the object may have been rewritten with that (possibly stale) body; this test runs only with the test-environment consent.");
+        put("f.sat.writeidor.nocontrol", "⚠ Geçersiz-id kontrolü kurulamadı veya yanıt vermedi: 2xx tek başına yazma yetkisinin atlandığını KANITLAMAZ (uç id'yi yok sayıyor olabilir). Manuel doğrulayın.", "⚠ The invalid-id control could not be built or did not answer: a 2xx alone does NOT prove the write authorization is missing (the endpoint may ignore the id). Verify manually.");
 
         // --- ResponseAnalyzer (text-fallback deterministic findings) ---
         put("f.aiapp.desc", "{0} yönetim arayüzü/API'si internete açık tespit edildi ({1}). AI uygulama çatıları sık sık kimlik doğrulamasız dağıtılır ve kritik kod-çalıştırma/dosya-okuma uç noktaları barındırır.", "An exposed {0} administrative interface/API was detected ({1}). AI application frameworks are often deployed without authentication and expose critical code-execution/file-read endpoints.");

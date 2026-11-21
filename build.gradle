@@ -49,6 +49,13 @@ jar {
     }
     
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    // A src/main/resources/secrets.json would ship real credentials inside the jar (anyone holding the jar
+    // can read them). It is therefore left OUT unless bundling is asked for explicitly, for an internal
+    // hand-out only:   ./gradlew jar -PbundleSecrets=true
+    if (!project.hasProperty('bundleSecrets')) {
+        exclude 'secrets.json'
+    }
     
     archiveBaseName = 'appsechunter'
     archiveVersion = version

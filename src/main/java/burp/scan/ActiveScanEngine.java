@@ -43,6 +43,15 @@ public class ActiveScanEngine {
     private final boolean singleRequest;
     private final burp.engine.SharedRateLimiter rateLimiter; // site-wide throttle shared with agents/recon/matrix (may be null)
     private final List<ScanModule> modules;
+    /** When non-null, only modules whose id is in this set run (e.g. a read-only access-control sweep). */
+    private java.util.Set<String> onlyModules;
+
+    /** Restrict this engine to the given module ids (see each module's {@code id()}). Returns {@code this}. */
+    public ActiveScanEngine onlyModules(String... ids) {
+        this.onlyModules = (ids == null || ids.length == 0)
+                ? null : new java.util.HashSet<>(Arrays.asList(ids));
+        return this;
+    }
 
     public ActiveScanEngine(IBurpExtenderCallbacks callbacks, IExtensionHelpers helpers,
                             AiApiClient aiClient, Settings settings,
@@ -106,6 +115,9 @@ public class ActiveScanEngine {
         java.util.List<String> summary = new java.util.ArrayList<>();
         try {
             for (ScanModule m : modules) {
+                if (onlyModules != null && !onlyModules.contains(m.id())) {
+                    continue; // outside this run's module set
+                }
                 if (!m.isEnabled(settings)) {
                     summary.add(m.id() + ":kapalı");
                     continue;

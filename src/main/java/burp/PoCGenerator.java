@@ -85,10 +85,10 @@ public class PoCGenerator {
                 List<String> headers = reqInfo.getHeaders();
                 if (headers.size() > 0) {
                     context.append("\nHeaders:\n");
-                    for (String header : headers) {
-                        if (!header.startsWith("GET") && !header.startsWith("POST") && !header.startsWith("PUT")) {
-                            context.append("  ").append(header).append("\n");
-                        }
+                    // Header NAMES stay, credential VALUES are stripped (cookies, bearer tokens, API keys):
+                    // they must neither reach the AI provider nor be echoed into the generated PoC text.
+                    for (int hi = 1; hi < headers.size(); hi++) {   // index 0 is the request line
+                        context.append("  ").append(burp.ai.Redactor.redactHttp(headers.get(hi))).append("\n");
                     }
                 }
 
@@ -101,7 +101,7 @@ public class PoCGenerator {
                         requestBody = requestBody.substring(0, 500) + "...";
                     }
                     if (!requestBody.trim().isEmpty()) {
-                        context.append("\nRequest Body:\n").append(requestBody).append("\n");
+                        context.append("\nRequest Body:\n").append(burp.ai.Redactor.redactHttp(requestBody)).append("\n");
                     }
                 }
             }

@@ -79,7 +79,10 @@ public class ScenarioAccessTester {
                             "BOLA testi sınırı (" + MAX_TESTS + ") — kalanlar atlandı");
                     return findings;
                 }
-                if (!includeMutating && !isGet(victim.request)) continue; // never replay mutating cross-owner unless allowed
+                // Method policy (burp.scan.MethodPolicy): safe reads always; POST/PUT/PATCH only with the
+                // test-environment consent; DELETE (and anything else) is NEVER replayed under another identity
+                // — on a vulnerable target that would really destroy the victim's object.
+                if (!burp.scan.MethodPolicy.crossOwnerReplayAllowed(methodOf(victim.request), includeMutating)) continue;
                 // Skip pre-auth / public / benign endpoints (login, captcha, token, register, reset, health,
                 // logout, .well-known, language) — reaching them is not cross-owner access.
                 if (oracle.isBenignPath(pathOf(victim.request))) continue;
@@ -105,23 +108,32 @@ public class ScenarioAccessTester {
                 // (2xx) replaying the VICTIM's own request (idempotent — victim's own body, so no data is
                 // actually changed); confirm the id MATTERS by checking the SAME request with an INVALID id is
                 // DENIED. GRANTED-on-foreign + DENIED-on-invalid = the attacker can WRITE another owner's
-                // object. (Only idempotent PUT/PATCH — DELETE/POST are excluded as destructive / object-creating.)
+                // object. (Only idempotent PUT/PATCH take this path; DELETE is never replayed at all.)
                 String method = methodOf(victim.request);
-                if ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method)) {
-                    boolean idMatters = true;
+                if (burp.scan.MethodPolicy.isIdempotentWrite(method)) {
+                    // The status oracle is only as good as its control, so the control must be PROVEN: built,
+                    // answered, and DENIED by the application itself (not by a WAF block page). Anything less
+                    // — no control could be built, it failed, or it timed out — is NOT a confirmation.
+                    boolean controlRan = false, controlDenied = false;
                     byte[] invW = withInvalidId(victim);
                     if (invW != null) {
                         if (limiter != null) limiter.acquire();
                         IHttpRequestResponse negW = safeReplay(
                                 new SyntheticHttpRequestResponse(invW, victim.request.getHttpService()), aSess);
-                        idMatters = (negW == null) || oracle.verdict(negW.getResponse()) != AuthMatrix.Verdict.GRANTED;
+                        if (negW != null && negW.getResponse() != null) {
+                            controlRan = true;
+                            controlDenied = oracle.verdict(negW.getResponse()) != AuthMatrix.Verdict.GRANTED
+                                    && !Signals.looksLikeBlockPage(bodyOf(negW));
+                        }
                     }
-                    if (!idMatters) {
+                    if (controlRan && !controlDenied) {
                         if (l != null) l.onStageProgress(DetectionStage.EXECUTE,
                                 "Write-IDOR atlandı (uç id'yi yok sayıyor): " + method + " " + victim.type + ":" + victim.id);
                         continue;
                     }
-                    Finding wf = new Finding("Write-IDOR / BOLA (" + method + ")", "Critical", 0.9,
+                    boolean proven = controlRan && controlDenied;
+                    Finding wf = new Finding("Write-IDOR / BOLA (" + method + ")", proven ? "Critical" : "High",
+                            proven ? 0.9 : 0.5,
                             I18n.t("f.sat.writeidor.desc", attacker, method, victim.type + ":" + victim.id, victim.role),
                             "", I18n.t("f.sat.writeidor.ev", attacker, victim.role, method, victim.type + ":" + victim.id, reqLine(victim.request)),
                             I18n.t("f.sat.writeidor.exp"),
@@ -129,7 +141,14 @@ public class ScenarioAccessTester {
                     wf.setHttpRequest(reqLine(victim.request));
                     try { wf.setAffectedUrl(helpers.analyzeRequest(victim.request).getUrl().toString()); } catch (Exception ignore) {}
                     wf.setHttpResponse(manipBody);
-                    wf.setOracleVerdict(burp.Finding.OracleVerdict.CONFIRMED);
+                    if (proven) {
+                        wf.setOracleVerdict(burp.Finding.OracleVerdict.CONFIRMED);
+                    } else {
+                        // 2xx on the victim's write with NO usable control: a lead, not a proof.
+                        wf.setOracleVerdict(burp.Finding.OracleVerdict.INCONCLUSIVE);
+                        wf.setNeedsReview(true);
+                        note(wf, I18n.t("f.sat.writeidor.nocontrol"));
+                    }
                     note(wf, I18n.t("f.sat.writeidor.note"));
                     findings.add(wf);
                     if (l != null) l.onStageProgress(DetectionStage.EXECUTE,

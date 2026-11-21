@@ -266,6 +266,11 @@ public class AssistantPanel extends JPanel {
 
     public void setHunter(BackgroundHunter h) { this.hunter = h; }
 
+    /** The host's per-scan intrusive-test confirmation (the same dialog the context menu shows). Fail-closed:
+     *  until it is wired, Copilot actions that could fire intrusive tests refuse to run. */
+    private java.util.function.BooleanSupplier intrusiveConsent = () -> false;
+    public void setIntrusiveConsent(java.util.function.BooleanSupplier c) { if (c != null) this.intrusiveConsent = c; }
+
     private void killHunter() {
         if (hunter != null) hunter.kill();
         try {
@@ -359,10 +364,22 @@ public class AssistantPanel extends JPanel {
     private void testSelected(boolean agentic) {
         Opportunity op = selectedOpportunity();
         if (op == null) return;
+        boolean signatureOnly = isSignatureOnly(op);
+        boolean deterministic = !(agentic && !signatureOnly);
+        // Same two gates as the context-menu scan, so the Copilot cannot be a way around them:
+        //  - the deterministic module layer runs only when the user enabled it (default: AI-only);
+        //  - anything that may fire intrusive tests first shows the per-scan confirmation.
+        if (deterministic && !settingsManager.getSettings().isHeuristicScanEnabled()) {
+            status.setText(I18n.t("copilot.status.heuristicOff"));
+            return;
+        }
+        if (!intrusiveConsent.getAsBoolean()) {
+            status.setText(I18n.t("copilot.status.cancelled"));
+            return;
+        }
         IHttpRequestResponse rr = op.toRequestResponse();
         DetectionRunView view = detectionPanel.beginSingle(op.url, false);
-        boolean signatureOnly = isSignatureOnly(op);
-        if (agentic && !signatureOnly) {
+        if (!deterministic) {
             scanManager.runPlaybookHunt(rr, view);
         } else {
             scanManager.runActiveScan(rr, view);
@@ -845,14 +862,16 @@ public class AssistantPanel extends JPanel {
             if (f.getDescription() != null)
                 sb.append("Detector note: ").append(oneLine(f.getDescription(), 500)).append("\n");
             String req = (msg != null && msg.getRequest() != null) ? safe(msg.getRequest()) : null;
+            // Credentials (cookies, bearer tokens, passwords) are stripped before anything goes to the LLM:
+            // the explanation needs the request's shape and the returned data, not the session itself.
             if (req != null && !req.isEmpty())
-                sb.append("\n-- Tampered request --\n").append(cut(req, 1500)).append("\n");
+                sb.append("\n-- Tampered request --\n").append(cut(burp.ai.Redactor.redactHttp(req), 1500)).append("\n");
             String resp = f.getHttpResponse();
             if (resp != null && !resp.isEmpty())
-                sb.append("\n-- Tampered response (id swapped) --\n").append(cut(resp, 1500)).append("\n");
+                sb.append("\n-- Tampered response (id swapped) --\n").append(cut(burp.ai.Redactor.redactHttp(resp), 1500)).append("\n");
             String ctrl = f.getControlResponse();
             if (ctrl != null && !ctrl.isEmpty())
-                sb.append("\n-- Negative-control response (definitely-invalid id) --\n").append(cut(ctrl, 1200)).append("\n");
+                sb.append("\n-- Negative-control response (definitely-invalid id) --\n").append(cut(burp.ai.Redactor.redactHttp(ctrl), 1200)).append("\n");
             sb.append("\nIs this a real IDOR? Explain per the system instructions.");
         } else {
             sb.append("CANDIDATE ENDPOINT (suspected by passive triage — NOT yet verified)\n");
@@ -861,7 +880,7 @@ public class AssistantPanel extends JPanel {
             if (cand.rationale != null) sb.append("Why flagged: ").append(cand.rationale).append("\n");
             String req = (cand.request != null) ? safe(cand.request) : null;
             if (req != null && !req.isEmpty())
-                sb.append("\n-- Observed request --\n").append(cut(req, 1500)).append("\n");
+                sb.append("\n-- Observed request --\n").append(cut(burp.ai.Redactor.redactHttp(req), 1500)).append("\n");
             sb.append("\nHow likely is IDOR here, which identifier should I tamper, and exactly how do I verify it ")
               .append("(negative control + a second identity)? Explain per the system instructions.");
         }

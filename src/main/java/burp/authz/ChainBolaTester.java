@@ -140,7 +140,9 @@ public class ChainBolaTester {
                         "Zincir-BOLA sınırı (" + MAX_CHAINS + ") — kalanlar atlandı");
                 break;
             }
-            if (!includeMutating && !isGet(c.req)) continue;      // read-only unless test-env affirmed
+            // The consumer is re-sent with an injected (swapped) id: safe reads always, POST only with the
+            // test-environment consent, PUT/PATCH/DELETE never (burp.scan.MethodPolicy).
+            if (!burp.scan.MethodPolicy.idSwapAllowed(methodOf(c.req), includeMutating)) continue;
             if (oracle.isBenignPath(pathOf(c.req))) continue;     // login/captcha/token/health… not a target
             List<Produced> vals = produced.get(c.name);
             if (vals == null) continue;                            // no producer for this consumer's id-name
@@ -326,7 +328,9 @@ public class ChainBolaTester {
             String name = e.getKey();
             for (IHttpRequestResponse p : e.getValue()) {
                 if (ran >= MAX_LIVE_PRODUCERS) return;
-                if (!includeMutating && !isGet(p)) continue;      // a create/POST producer is state-changing
+                // A live producer is re-sent as-is: safe reads always; a create/POST producer only with the
+                // test-environment consent; PUT/PATCH/DELETE never.
+                if (!burp.scan.MethodPolicy.idSwapAllowed(methodOf(p), includeMutating)) continue;
                 if (oracle.isBenignPath(pathOf(p))) continue;
                 ran++;
                 String v = runProducerLive(p, a, name);           // prerequisite-gated fresh value
@@ -504,6 +508,10 @@ public class ChainBolaTester {
             return m == null || m.getResponse() == null ? ""
                     : String.join("\n", helpers.analyzeResponse(m.getResponse()).getHeaders());
         } catch (Exception e) { return ""; }
+    }
+
+    private String methodOf(IHttpRequestResponse h) {
+        try { return helpers.analyzeRequest(h).getMethod(); } catch (Exception e) { return ""; }
     }
 
     private boolean isGet(IHttpRequestResponse h) {

@@ -565,11 +565,18 @@ public class SettingsPanel extends JPanel {
             }
         }
 
-        // Update model selection based on provider
-        if ("gateway".equals(selectedProvider)) {
-            modelComboBox.setSelectedItem("Qwen3-235B-FP8");
-        } else if ("hosted".equals(selectedProvider)) {
-            modelComboBox.setSelectedItem("gpt-4o-mini");
+        // Suggest the provider's default model ONLY when none is chosen yet, or the current one is merely the
+        // other provider's placeholder. A model the user saved must never be overwritten by opening Settings
+        // (this ran on every load and silently switched the saved model on the next Save).
+        Object curSel = modelComboBox.getSelectedItem();
+        String curModel = curSel == null ? "" : curSel.toString().trim();
+        boolean placeholder = curModel.isEmpty() || "Qwen3-235B-FP8".equals(curModel) || "gpt-4o-mini".equals(curModel);
+        if (placeholder) {
+            if ("gateway".equals(selectedProvider)) {
+                modelComboBox.setSelectedItem("Qwen3-235B-FP8");
+            } else if ("hosted".equals(selectedProvider)) {
+                modelComboBox.setSelectedItem("gpt-4o-mini");
+            }
         }
         
         // Revalidate and repaint
@@ -1196,7 +1203,9 @@ public class SettingsPanel extends JPanel {
 
             // Auto-discover the provider's models once (silent, background) so the dropdown is pre-filled
             // without clicking ↻. Only when the API key is configured (avoids a failing call when blank).
-            if (!modelsAutoFetched) {
+            // Hosted provider ONLY: with the local or gateway provider selected, opening Settings must not
+            // contact the hosted endpoint at all, even if a hosted key is still saved.
+            if (!modelsAutoFetched && "hosted".equals(currentSettings.getApiProvider())) {
                 String key = currentSettings.getApiKey();
                 if (key != null && !key.trim().isEmpty()) {
                     modelsAutoFetched = true;
@@ -1859,15 +1868,20 @@ public class SettingsPanel extends JPanel {
      *  populate the dropdown. {@code silent} = no success/error popups (used for the automatic fetch on
      *  settings load). */
     private void refreshModels(boolean silent) {
+        // A THROWAWAY client for the catalog query. This used to repoint the SHARED client at the hosted
+        // endpoint + key — so with the local provider selected and a hosted key still saved, every later AI
+        // call (carrying scan data) went to the hosted endpoint. The shared client is now never touched here.
+        final String endpoint = apiEndpointField.getText().trim();
+        final String key = apiKeyField.getText().trim();
+        final int timeoutSec = (Integer) timeoutComboBox.getSelectedItem();
+        final boolean insecure = currentSettings != null && currentSettings.isAllowInsecureSsl();
         new Thread(() -> {
             try {
-                // Update API client with current endpoint
-                aiClient.setApiEndpoint(apiEndpointField.getText().trim());
-                aiClient.setApiKey(apiKeyField.getText().trim());
+                AiApiClient catalogClient = new AiApiClient(endpoint, key, "", timeoutSec, insecure);
 
                 stdout.println("[Settings] Fetching available models from API...");
 
-                org.json.JSONArray modelsArray = aiClient.getModels();
+                org.json.JSONArray modelsArray = catalogClient.getModels();
 
                 SwingUtilities.invokeLater(() -> {
                     if (modelsArray != null && modelsArray.length() > 0) {
@@ -1893,13 +1907,20 @@ public class SettingsPanel extends JPanel {
                             }
                         }
 
-                        // Restore selection if still available
-                        if (currentSelection != null) {
+                        // Restore the previous selection. If the catalog does not list it (a custom or
+                        // newer model id), keep it anyway — never silently fall back to the first entry.
+                        if (currentSelection != null && !currentSelection.trim().isEmpty()) {
+                            boolean restored = false;
                             for (int i = 0; i < modelComboBox.getItemCount(); i++) {
                                 if (currentSelection.equals(modelComboBox.getItemAt(i))) {
                                     modelComboBox.setSelectedIndex(i);
+                                    restored = true;
                                     break;
                                 }
+                            }
+                            if (!restored) {
+                                modelComboBox.addItem(currentSelection);
+                                modelComboBox.setSelectedItem(currentSelection);
                             }
                         }
 

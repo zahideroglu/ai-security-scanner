@@ -192,9 +192,23 @@ public class ScanManager {
      * Sends a few extra requests — call it on explicit user action only, never passively.
      */
     public Finding verifyIdorCandidate(IHttpRequestResponse seed) {
+        return verifyIdorCandidate(seed, false);
+    }
+
+    /**
+     * @param testEnvConsent the user affirmed a test environment for this scan. Without it ONLY safe reads
+     *        (GET/HEAD/OPTIONS) are id-swapped; with it POST is included too (gateway/RPC-style read APIs).
+     *        PUT/PATCH/DELETE are never id-swapped — see {@link burp.scan.MethodPolicy}. This check sits here,
+     *        before any request is built or sent, so no caller can bypass it.
+     */
+    public Finding verifyIdorCandidate(IHttpRequestResponse seed, boolean testEnvConsent) {
         if (seed == null) return null;
         try {
-            burp.scan.Baseline b = burp.scan.Baseline.capture(callbacks, helpers, seed, globalRateLimiter);
+            if (!burp.scan.MethodPolicy.idSwapAllowed(helpers.analyzeRequest(seed).getMethod(), testEnvConsent)) {
+                return null;                                // read-only guarantee: never re-send a write
+            }
+            burp.scan.Baseline b = burp.scan.Baseline.capture(
+                    callbacks, helpers, seed, globalRateLimiter, testEnvConsent);
             burp.scan.modules.IdorModule mod = new burp.scan.modules.IdorModule();
             if (!mod.appliesTo(b)) return null;            // no numeric path seg / id param → nothing to test
             java.util.List<burp.scan.Probe> probes = mod.plan(b, settings);
@@ -211,13 +225,29 @@ public class ScanManager {
             }
             java.util.List<Finding> fs = mod.judge(b, results);
             if (fs == null || fs.isEmpty()) return null;   // deterministic guards dropped it (public / own data)
-            Finding f = fs.get(0);
-            f.setAffectedUrl(b.url);
-            try { f.setHttpRequest(new String(seed.getRequest(), "UTF-8")); } catch (Exception ignore) {}
-            aiJudge(f, seed);                              // AI confirm/refute + suppress-unless-confirmed flag
-            if (shouldSuppress(f)) return null;            // AI refuted / unavailable / undecided → not proven
-            independentSecondPass(f);                      // decoupled re-verification: CONFIRMED vs NEEDS-REVIEW
-            return f;
+            // The judge compares against the caller's OWN response. A synthetic (fresh-session) seed carries
+            // none, so hand it the one the baseline just fetched — otherwise the baseline body is empty and
+            // the caller's own data cannot be told apart from another owner's.
+            IHttpRequestResponse judged = seed;
+            if (seed.getResponse() == null && b.responseBytes != null) {
+                burp.spec.SyntheticHttpRequestResponse withResp =
+                        new burp.spec.SyntheticHttpRequestResponse(seed.getRequest(), seed.getHttpService());
+                withResp.setResponse(b.responseBytes);
+                judged = withResp;
+            }
+            // Several parameters can be candidates on one endpoint; try each (bounded) until one survives
+            // instead of judging only the first and losing a second, genuinely vulnerable parameter.
+            int tried = 0;
+            for (Finding f : fs) {
+                if (tried++ >= 3) break;
+                f.setAffectedUrl(b.url);
+                try { f.setHttpRequest(new String(seed.getRequest(), "UTF-8")); } catch (Exception ignore) {}
+                aiJudge(f, judged);                        // AI confirm/refute + suppress-unless-confirmed flag
+                if (shouldSuppress(f)) continue;           // AI refuted / unavailable / undecided → not proven
+                independentSecondPass(f);                  // re-sample: CONFIRMED vs NEEDS-REVIEW
+                return f;
+            }
+            return null;
         } catch (Exception e) {
             if (stderr != null) stderr.println("[verifyIdorCandidate] " + e.getMessage());
             return null;
@@ -1093,7 +1123,9 @@ public class ScanManager {
                 int real = 0, fp = 0;
 
                 // ALWAYS: endpoint-parameter → single-session IDOR across the HOST's id-bearing endpoints
-                // (the visible "IDOR testi: gizli 'X'" steps; deterministic + ownership-aware, AI-INDEPENDENT).
+                // (the visible "IDOR testi: gizli 'X'" steps). The probing and the foreign-owner-token check are
+                // deterministic, but one identity cannot PROVE ownership, so a candidate is reported only after
+                // the AI confirms it — with no AI configured this pass can find candidates but report none.
                 // Runs even with ≥2 accounts so parameter→IDOR coverage is NEVER skipped by the cross-owner
                 // branch — the two are complementary (single-session finds IDOR with one identity; cross-owner
                 // proves BOLA between two). Previously this was the else-branch, so 3 accounts hid these steps.
@@ -1113,7 +1145,9 @@ public class ScanManager {
                     // Fold AI surface discovery in (was a separate concurrent "AI yüzey keşfi" run): the
                     // AI-proposed endpoints join the id-endpoint pool so newly-found surface gets the
                     // ownership-aware IDOR/BOLA treatment here instead of a 6th parallel campaign.
-                    if (alsoAgentic) {
+                    // Endpoint discovery sends up to 60 verification GETs at AI-proposed paths — that is content
+                    // discovery, so it runs only when the user enabled it (contentDiscoveryEnabled, default OFF).
+                    if (alsoAgentic && settings.isContentDiscoveryEnabled()) {
                         try {
                             idEndpoints.addAll(new burp.recon.AiEndpointDiscoverer(
                                     callbacks, helpers, aiClient, stdout, stderr)
@@ -1130,12 +1164,18 @@ public class ScanManager {
                                     + (attacker != null ? ", taze oturum: " + attacker.roleName : "") + ").");
 
                     java.util.Set<String> epSeen = new java.util.HashSet<>();
-                    int scanned = 0;
+                    int scanned = 0, skippedWrites = 0;
                     for (IHttpRequestResponse ep0 : idEndpoints) {
                         if (scanned >= 40) break; // cap (each verify ~5-8 requests; throttle + WAF breaker apply)
                         String epKey;
                         try {
                             IRequestInfo eri = helpers.analyzeRequest(ep0);
+                            // Read-only guarantee: without the test-environment consent only GET/HEAD/OPTIONS are
+                            // id-swapped; PUT/PATCH/DELETE never are. Counted so the skip is visible, not silent.
+                            if (!burp.scan.MethodPolicy.idSwapAllowed(eri.getMethod(), includeMutating)) {
+                                skippedWrites++;
+                                continue;
+                            }
                             epKey = burp.scan.EndpointKey.of(eri.getMethod(), eri.getUrl().getPath());
                         } catch (Exception ex) { continue; }
                         if (!epSeen.add(epKey)) continue; // one test per endpoint TEMPLATE (collapse id-variants)
@@ -1147,12 +1187,17 @@ public class ScanManager {
                             } catch (Exception ignore) {}
                         }
                         scanned++;
-                        Finding f = verifyIdorCandidate(ep);
-                        if (f != null && reportFindingDeduped(seed, f, "scenario-bola", "Single-Session IDOR", seen)) real++;
+                        Finding f = verifyIdorCandidate(ep, includeMutating);
+                        // File the finding against the endpoint that was actually tested, not the campaign seed.
+                        if (f != null && reportFindingDeduped(ep, f, "scenario-bola", "Single-Session IDOR", seen)) real++;
                     }
                     l.onStageProgress(burp.engine.DetectionStage.EXECUTE,
-                            scanned + " uç tarandı · " + real + " tek-oturum IDOR bulgusu");
-                    stdout.println("[✓] Single-session IDOR: " + scanned + " endpoints, " + real + " findings");
+                            scanned + " uç tarandı · " + real + " tek-oturum IDOR bulgusu"
+                                    + (skippedWrites > 0 ? " · " + skippedWrites + " durum-değiştiren istek atlandı"
+                                        + (includeMutating ? " (PUT/PATCH/DELETE hiç denenmez)" : " (salt-okunur mod)") : "")
+                                    + (aiReady() ? "" : " · AI yapılandırılmadığı için adaylar doğrulanamadı"));
+                    stdout.println("[✓] Single-session IDOR: " + scanned + " endpoints, " + real + " findings, "
+                            + skippedWrites + " write requests skipped");
                 }
 
                 // ADDITIONALLY: cross-owner ground-truth BOLA when we have ≥2 identities AND shareable objects
@@ -1238,8 +1283,10 @@ public class ScanManager {
                                     DetectionRunView perEndpointView) {
         // (1) cross-owner ground-truth BOLA (its own daemon thread + view)
         runScenarioAccessHunt(seed, false, multiSessionTester, crossOwnerView);
-        // (2) whole-host per-endpoint IDOR/BAC (its own daemon thread + view)
-        runSiteScan(seed, perEndpointView);
+        // (2) whole-host per-endpoint IDOR/BAC (its own daemon thread + view). ONLY the access-control
+        // modules, on safe-read endpoints — this is a read-only scenario, so it must not pull in the rest
+        // of the deterministic engine (brute force, file upload, SSRF, content discovery…).
+        runTargetsScan(seed, perEndpointView, "both", new String[]{"idor", "access"}, true);
     }
 
     /**
@@ -1621,6 +1668,15 @@ public class ScanManager {
     }
 
     private void runTargetsScan(IHttpRequestResponse seed, DetectionRunView ui, String source) {
+        runTargetsScan(seed, ui, source, null, false);
+    }
+
+    /**
+     * @param onlyModules when non-null, run only these deterministic module ids (see ScanModule.id()).
+     * @param readOnly    when true, skip every target whose method is not a safe read (GET/HEAD/OPTIONS).
+     */
+    private void runTargetsScan(IHttpRequestResponse seed, DetectionRunView ui, String source,
+                                final String[] onlyModules, final boolean readOnly) {
         final int[] dupCounter = {0};
         Thread t = new Thread(() -> {
             int totalFindings = 0;
@@ -1646,6 +1702,7 @@ public class ScanManager {
 
                 burp.scan.ActiveScanEngine engine =
                         new burp.scan.ActiveScanEngine(callbacks, helpers, aiClient, settings, stdout, stderr, globalRateLimiter);
+                if (onlyModules != null) engine.onlyModules(onlyModules);
 
                 // Run-level dedup: collapse site-wide repeats (e.g. missing headers
                 // reported on every page) to a single finding per scan.
@@ -1660,6 +1717,11 @@ public class ScanManager {
                     idx++;
                     IRequestInfo ri = helpers.analyzeRequest(msg);
                     String url = ri.getUrl().toString();
+                    if (readOnly && !burp.scan.MethodPolicy.isSafeRead(ri.getMethod())) {
+                        if (ui != null) ui.siteLog("[" + idx + "/" + targets.size() + "] atlandı (salt-okunur): "
+                                + ri.getMethod() + " " + url);
+                        continue;
+                    }
                     if (ui != null) {
                         ui.siteStatus(idx + " / " + targets.size() + " uç taranıyor");
                         ui.siteLog("[" + idx + "/" + targets.size() + "] " + ri.getMethod() + " " + url);

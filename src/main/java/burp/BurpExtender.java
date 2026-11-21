@@ -67,8 +67,10 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
      */
     @Override
     public void registerExtenderCallbacks(IBurpExtenderCallbacks callbacks) {
-        // Save callbacks and helpers
-        this.callbacks = callbacks;
+        // Save callbacks and helpers. Every component of this extension is handed the WRAPPED callbacks,
+        // which tag exactly our own makeHttpRequest calls with the scan-marker header (see TaggingCallbacks).
+        this.callbacks = burp.scan.TaggingCallbacks.wrap(callbacks,
+                () -> settingsManager == null ? null : settingsManager.getSettings());
         this.helpers = callbacks.getHelpers();
 
         // Wire up AI usage tracking (loads persisted token totals)
@@ -116,6 +118,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
                     detectionPanel, stdout, stderr);
             if (assistantPanel != null) {
                 assistantPanel.setHunter(backgroundHunter); // kill switch + budget meter
+                assistantPanel.setIntrusiveConsent(this::confirmIntrusiveIfNeeded);
             }
             if (settingsPanel != null) {
                 settingsPanel.setAmbientApplyHook(this::applyAmbientToggles); // apply toggles on Save
@@ -391,6 +394,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             assistantPanel = new AssistantPanel(callbacks, aiClient, scanManager, databaseManager,
                     targetModel, opportunityQueue, detectionPanel, settingsManager, stdout, stderr);
             if (backgroundHunter != null) assistantPanel.setHunter(backgroundHunter);
+            assistantPanel.setIntrusiveConsent(this::confirmIntrusiveIfNeeded);
             mainTabbedPane.setComponentAt(3, assistantPanel);
 
             // Settings (tab 4) — rebuild, re-wire its apply hooks.
@@ -435,14 +439,6 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
     @Override
     public void processHttpMessage(int toolFlag, boolean messageIsRequest,
                                    IHttpRequestResponse messageInfo) {
-        // Tag our own outgoing scan traffic so the target's defenders can distinguish authorized
-        // AppSecHunter requests from a real attack (responsible-testing hygiene). Only extender
-        // traffic is tagged; AI-provider calls use a separate client and are never touched.
-        if (messageIsRequest && toolFlag == IBurpExtenderCallbacks.TOOL_EXTENDER) {
-            burp.scan.ScanMarker.tag(messageInfo, settingsManager.getSettings(), helpers);
-            return;
-        }
-
         // Only process Proxy responses
         if (messageIsRequest || toolFlag != IBurpExtenderCallbacks.TOOL_PROXY) {
             return;
@@ -572,6 +568,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
      * Few foreground clicks, lots of background work.
      */
     private void startFullScan(IHttpRequestResponse message) {
+        if (!confirmSeedScope(message)) return;
         if (!confirmIntrusiveIfNeeded()) {
             stdout.println("[*] Tara iptal (agresif test onayı reddedildi)");
             return;
@@ -597,6 +594,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
 
     /** Deterministic whole-site + proxy-history scan for the seed request's host (shows as a run). */
     private void startSiteScan(IHttpRequestResponse message) {
+        if (!confirmSeedScope(message)) return;
         if (!confirmIntrusiveIfNeeded()) {
             stdout.println("[*] Site taraması iptal (agresif test onayı reddedildi)");
             return;
@@ -709,6 +707,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
     }
 
     private void startEverything(IHttpRequestResponse seed) {
+        if (!confirmSeedScope(seed)) return;
         final boolean aiOn = isAiConfigured();
         int r = JOptionPane.showConfirmDialog(mainTabbedPane,
                 I18n.t("dialog.everything.intro") + "\n"
@@ -831,6 +830,29 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             } else if (!want && backgroundHunter.isRunning()) {
                 backgroundHunter.kill();
             }
+        }
+    }
+
+    /**
+     * A campaign runs against the seed request's whole host. With "use Burp scope" on, launching one from a
+     * request that is NOT in Burp's target scope needs an explicit yes — so a stray right-click on a
+     * third-party request (SSO, analytics, a partner API) cannot start active testing against it.
+     * Returns true to proceed.
+     */
+    private boolean confirmSeedScope(IHttpRequestResponse seed) {
+        try {
+            Settings s = settingsManager.getSettings();
+            if (s == null || !s.isUseBurpScope()) return true;
+            java.net.URL u = helpers.analyzeRequest(seed).getUrl();
+            if (callbacks.isInScope(u)) return true;
+            int r = JOptionPane.showConfirmDialog(mainTabbedPane,
+                    I18n.t("dialog.scope.outOfScope", u.getHost()),
+                    I18n.t("dialog.scope.title"), JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (r != JOptionPane.YES_OPTION) stdout.println("[*] Tarama iptal (host Burp kapsamında değil): " + u.getHost());
+            return r == JOptionPane.YES_OPTION;
+        } catch (Exception e) {
+            stderr.println("[!] Kapsam kontrolü yapılamadı, tarama başlatılmadı: " + e.getMessage());
+            return false;
         }
     }
 

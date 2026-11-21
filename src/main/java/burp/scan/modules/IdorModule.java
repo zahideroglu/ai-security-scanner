@@ -75,6 +75,11 @@ public class IdorModule implements ScanModule {
 
     public boolean appliesTo(Baseline b) {
         if (b.statusCode != 200) return false; // need a valid baseline object
+        // Never id-swap a PUT/PATCH/DELETE: that would write this caller's body over, or delete, another
+        // object, and this module's oracle is a READ oracle (it looks for another owner's data in the body).
+        // POST stays eligible (gateway/RPC-style read APIs); whether POST may be sent at all is decided by the
+        // caller's test-environment consent (see MethodPolicy / ScanManager.verifyIdorCandidate).
+        if (!burp.scan.MethodPolicy.idSwapAllowed(b.method, true)) return false;
         if (b.path != null && PUBLIC_OBJECT_PATH.matcher(b.path).find()) return false; // public graphic/media, not an owned object
         if (b.responseIsImageMedia()) return false;                                     // image/media (chart/avatar) = public, not an owned object
         if (!numericPathSegments(b.path).isEmpty()) return true;
@@ -242,8 +247,11 @@ public class IdorModule implements ScanModule {
             int port = svc != null ? svc.getPort() : -1;
             boolean https = svc != null && "https".equalsIgnoreCase(svc.getProtocol());
             if (b.base != null && b.base.getRequest() != null) {
+                // The owner's response is the one the baseline actually used (captured, or freshly fetched
+                // when the base is synthetic) — b.base.getResponse() is null on the fresh-session path.
+                byte[] ownResp = b.responseBytes != null ? b.responseBytes : b.base.getResponse();
                 f.addReproStep(burp.report.ReproStep.own(
-                        b.base.getRequest(), b.base.getResponse(), host, port, https, b.method + " " + b.path));
+                        b.base.getRequest(), ownResp, host, port, https, b.method + " " + b.path));
             }
             if (attack != null && attack.rawRequest != null) {
                 f.addReproStep(burp.report.ReproStep.attack(

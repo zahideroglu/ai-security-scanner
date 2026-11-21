@@ -54,7 +54,9 @@ public class WorkflowAnalyzer {
             prompt.append("Focus on: Price Manipulation, IDOR, Privilege Escalation, and Workflow Bypass.\n\n");
             prompt.append("Request:\n");
             prompt.append(method).append(" ").append(url).append("\n");
-            prompt.append(requestBody).append("\n\n");
+            // Passwords / tokens in the body (this runs on login, password and register flows) are stripped
+            // before the request is sent to the AI provider.
+            prompt.append(burp.ai.Redactor.redactHttp(requestBody)).append("\n\n");
 
             prompt.append(
                     "Respond with a JSON array of attack chains. Each chain should have 'name', 'description', and 'steps'.\n");

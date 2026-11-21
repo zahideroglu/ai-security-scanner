@@ -37,7 +37,9 @@ public class ContentDiscoveryModule implements ScanModule {
 
     public String id() { return "contentdisco"; }
     public String displayName() { return "Content & Component Discovery"; }
-    public boolean isEnabled(Settings s) { return s.isModuleMisconfigEnabled(); }
+    /** Directory/path discovery is content discovery: it runs only when the user enabled it
+     *  ({@code contentDiscoveryEnabled}, default OFF), on top of the misconfiguration layer switch. */
+    public boolean isEnabled(Settings s) { return s.isModuleMisconfigEnabled() && s.isContentDiscoveryEnabled(); }
 
     public boolean appliesTo(Baseline b) {
         return b.statusCode > 0 && b.helpers != null && (b.singleRequestScan || isRoot(b.path));
