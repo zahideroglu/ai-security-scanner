@@ -38,7 +38,7 @@ class ChainAttackDetectorTest {
 
     @BeforeEach
     void setUp() {
-        chainAttackDetector = new ChainAttackDetector(callbacks, helpers, stdout, stderr);
+        chainAttackDetector = new ChainAttackDetector(callbacks, helpers, null, stdout, stderr);
     }
 
     @Test
