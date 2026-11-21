@@ -1,5 +1,18 @@
 # Changelog - AppSecHunter
 
+> The maintained changelog is the **Changelog** section of [README.md](README.md#-changelog).
+> The entries below this note describe the original 1.0 line and are kept for history only; several
+> features they mention (for example the "AI Autonomous Testing" menu item) no longer exist.
+
+## 2026-11 — Evidence output, full audit, fix cycle
+
+See [README.md](README.md#-changelog) for the list: reproduction bundles, CVSS/OWASP/WSTG tags and SARIF
+export, scan marker, AI-framework fingerprint, and the audit fixes to safety, detection logic, UI state,
+the agent and login handling.
+
+---
+
+
 ## v1.0.0 - Major Update (2025-01-09)
 
 ### 🎯 Major Features Added
