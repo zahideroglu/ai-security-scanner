@@ -192,6 +192,7 @@ public class ScenarioAccessTester {
                         note(wf, I18n.t("f.sat.writeidor.nocontrol"));
                     }
                     note(wf, I18n.t("f.sat.writeidor.note"));
+                    attachRepro(wf, victim, manip, null, attacker);
                     evidence.record(victim.role, victim.key(), attacker, true);
                     hits.add(new Hit(attacker, victim, wf, true, "", manipBody, "", false));
                     continue; // handled as write-IDOR; skip the read body-comparison path below
@@ -219,10 +220,11 @@ public class ScenarioAccessTester {
 
                 // Negative control: same endpoint AS A but with a definitely-invalid id.
                 String negBody = "";
+                IHttpRequestResponse neg = null;
                 byte[] inv = withInvalidId(victim);
                 if (inv != null) {
                     if (limiter != null) limiter.acquire();
-                    IHttpRequestResponse neg = safeReplay(
+                    neg = safeReplay(
                             new SyntheticHttpRequestResponse(inv, victim.request.getHttpService()), aSess);
                     negBody = bodyOf(neg);
                 }
@@ -258,6 +260,7 @@ public class ScenarioAccessTester {
                 try { f.setAffectedUrl(helpers.analyzeRequest(victim.request).getUrl().toString()); } catch (Exception ignore) {}
                 f.setHttpResponse(manipBody);
                 if (!negBody.isEmpty()) f.setControlResponse(negBody);
+                attachRepro(f, victim, manip, neg, attacker);
                 evidence.record(victim.role, victim.key(), attacker, true);
                 hits.add(new Hit(attacker, victim, f, false, baseBody, manipBody, negBody, ownerMatch));
             }
@@ -338,6 +341,37 @@ public class ScenarioAccessTester {
             if (l != null) l.onStageProgress(DetectionStage.EXECUTE,
                     "BOLA? " + rep.attacker + " → " + rep.victim.role + ": " + list.size()
                             + " nesneye erişti ama iki kimliğin FARKLI hesap olduğu kanıtlanamadı → incele");
+        }
+    }
+
+    /**
+     * Attach the replayable proof trail to a cross-owner finding: the OWNER's own request and response as
+     * recorded, the same request replayed under the attacker's session, and the invalid-id control. A record
+     * of what was already sent — nothing is re-sent here. Best-effort.
+     */
+    private void attachRepro(Finding f, AccessModel.OwnedObject victim, IHttpRequestResponse manip,
+                             IHttpRequestResponse control, String attacker) {
+        try {
+            IHttpService svc = victim.request.getHttpService();
+            if (svc == null) return;
+            String host = svc.getHost();
+            int port = svc.getPort();
+            boolean https = "https".equalsIgnoreCase(svc.getProtocol());
+            String object = victim.type + ":" + victim.id;
+            if (victim.request.getRequest() != null) {
+                f.addReproStep(burp.report.ReproStep.victim(victim.request.getRequest(),
+                        victim.request.getResponse(), host, port, https, victim.role + " · " + object));
+            }
+            if (manip != null && manip.getRequest() != null) {
+                f.addReproStep(burp.report.ReproStep.attack(manip.getRequest(), manip.getResponse(),
+                        host, port, https, attacker + " · " + object));
+            }
+            if (control != null && control.getRequest() != null) {
+                f.addReproStep(burp.report.ReproStep.control(control.getRequest(), control.getResponse(),
+                        host, port, https, INVALID_ID));
+            }
+        } catch (Exception ignore) {
+            // a finding is still valid without its bundle
         }
     }
 

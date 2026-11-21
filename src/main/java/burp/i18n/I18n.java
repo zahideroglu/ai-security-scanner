@@ -599,14 +599,14 @@ public final class I18n {
         put("repro.text.header", "AppSecHunter Kanıt Paketi", "AppSecHunter Reproduction Bundle");
         put("repro.text.request", "İSTEK", "REQUEST");
         put("repro.text.response", "YANIT", "RESPONSE");
-        // Independent second verification pass (context-decoupled)
-        put("indep.reproduced", "Bağımsız 2. doğrulama: çapraz-sahip sızıntı taze örnekte YENİDEN üretildi (onaylandı).", "Independent 2nd pass: cross-owner leak REPRODUCED on a fresh sample (confirmed).");
-        put("indep.needsReview", "⚠ Bağımsız 2. doğrulama sızıntıyı tekrar üretemedi — MANUEL İNCELEME gerekli (bir kez görüldü, bağımsız tekrarda doğrulanamadı).", "⚠ Independent 2nd pass could NOT reproduce the leak — NEEDS HUMAN REVIEW (seen once, not confirmed on independent replay).");
-        put("indep.unavailable", "Bağımsız 2. doğrulama yapılamadı (host bloklu / yeniden gönderilemedi) — ilk-geçiş sonucu korundu.", "Independent 2nd pass unavailable (host blocked / could not re-send) — first-pass result kept.");
-        put("indep.notReproduced.status", "Bağımsız tekrar HTTP {0} döndü (200 nesne değil).", "Independent replay returned HTTP {0} (not a 200 object).");
-        put("indep.notReproduced.det", "Bağımsız tekrarda yabancı sahip belirteci bulunamadı.", "No foreign owner tokens on the independent replay.");
-        put("indep.notReproduced.aiSplit", "Deterministik tekrar üretti ama temiz-bağlam AI çürüttü (çelişki).", "Deterministic re-check reproduced it but the clean-context AI refuted it (disagreement).");
+        // Reproducibility re-check (burp.scan.ReplayVerifier)
+        put("replay.reproduced", "Tekrar-üretim kontrolü: kendi nesne, saldırı ve kontrol istekleri yeniden gönderildi; sonuç aynı (kararlı).", "Reproducibility check: the own-object, attack and control requests were sent again; the result is the same (stable).");
+        put("replay.needsReview", "⚠ Tekrar-üretim kontrolü sonucu yeniden üretemedi — MANUEL İNCELEME gerekli (bir kez görüldü, tekrar gönderimde doğrulanamadı).", "⚠ The reproducibility check could NOT reproduce the result — NEEDS HUMAN REVIEW (seen once, not confirmed on re-send).");
+        put("replay.unavailable", "Tekrar-üretim kontrolü yapılamadı (host bloklu / kanıt paketi eksik) — ilk sonuç korundu.", "Reproducibility check not run (host blocked / incomplete evidence bundle) — first result kept.");
+        put("replay.notReproduced.status", "Tekrar gönderimde saldırı isteği HTTP {0} döndü (200 nesne değil).", "On re-send the attack request returned HTTP {0} (not a 200 object).");
+        put("replay.notReproduced.det", "Tekrar gönderimde yabancı sahip belirteci bulunamadı.", "No foreign owner tokens on re-send.");
         put("findings.badge.needsReview", "İNCELE", "NEEDS REVIEW");
+        put("findings.needsReview.banner", "Bu bir doğrulanmış bulgu değil, doğrulanması gereken bir ipucudur. Neden kesinleştirilemediği aşağıdaki notlarda yazıyor.", "This is a lead to verify, not a confirmed finding. The notes below say why it could not be settled.");
         put("findings.menu.generatePoC", "💻 PoC Üret", "💻 Generate PoC");
         put("findings.menu.viewDetails", "Ayrıntıları Gör", "View Details");
         put("findings.menu.markFalsePositive", "❌ False Positive Olarak İşaretle", "❌ Mark as False Positive");
@@ -1010,11 +1010,22 @@ public final class I18n {
         put("f.sat.writeidor.nocontrol", "⚠ Geçersiz-id kontrolü kurulamadı veya yanıt vermedi: 2xx tek başına yazma yetkisinin atlandığını KANITLAMAZ (uç id'yi yok sayıyor olabilir). Manuel doğrulayın.", "⚠ The invalid-id control could not be built or did not answer: a 2xx alone does NOT prove the write authorization is missing (the endpoint may ignore the id). Verify manually.");
 
         // --- ResponseAnalyzer (text-fallback deterministic findings) ---
-        put("f.aiapp.desc", "{0} yönetim arayüzü/API'si internete açık tespit edildi ({1}). AI uygulama çatıları sık sık kimlik doğrulamasız dağıtılır ve kritik kod-çalıştırma/dosya-okuma uç noktaları barındırır.", "An exposed {0} administrative interface/API was detected ({1}). AI application frameworks are often deployed without authentication and expose critical code-execution/file-read endpoints.");
-        put("f.aiapp.ev", "İmza yolu {0} → HTTP {1}; gövdede '{2}' işareti. Riskli uç nokta: {3}", "Signature path {0} → HTTP {1}; body marker '{2}'. Sensitive endpoint: {3}");
-        put("f.aiapp.exp", "Bu çatının bilinen kritik uç noktaları ({0}) kimlik doğrulama olmadan erişilebilirse uzaktan kod çalıştırma veya rastgele dosya okuma mümkün olabilir. Erişilebilirlik GÜVENLİ biçimde (payload gönderilmeden) doğrulandı; sömürü denenmedi.", "If this framework's known-critical endpoints ({0}) are reachable without authentication, remote code execution or arbitrary file read may be possible. Reachability was verified SAFELY (no payload sent); no exploitation was attempted.");
+        put("f.aiapp.desc", "{0} arayüzü/API'si tespit edildi ({1}). AI uygulama çatıları sık sık kimlik doğrulamasız dağıtılır ve kod-çalıştırma/dosya-okuma uç noktaları barındırır.", "An exposed {0} interface/API was detected ({1}). AI application frameworks are often deployed without authentication and expose code-execution/file-read endpoints.");
+        put("f.aiapp.ev", "İmza yolu {0} → HTTP {1}; gövdede şu işaretlerin tümü var: {2}. Hassas uç nokta: {3}", "Signature path {0} → HTTP {1}; the body contains all of: {2}. Sensitive endpoint: {3}");
+        put("f.aiapp.version.known", "Kurulu sürüm (çatının kendi yanıtından): {0}", "Installed version (from the framework's own response): {0}");
+        put("f.aiapp.version.unknown", "Kurulu sürüm okunamadı.", "The installed version could not be read.");
+        put("f.aiapp.reach.open", "Hassas uç nokta kimlik bilgisi olmadan HTTP 200 yanıtladı: kimlik doğrulamasız erişilebilir.", "The sensitive endpoint answered HTTP 200 without credentials: it is reachable unauthenticated.");
+        put("f.aiapp.reach.handler", "Hassas uç nokta kimlik sorgulamadan isteği işleme/doğrulama aşamasına aldı (400/422/500): büyük olasılıkla kimlik doğrulama yok, kesin değil.", "The sensitive endpoint took the request to its handler/validation without an authentication challenge (400/422/500): probably unauthenticated, not certain.");
+        put("f.aiapp.reach.exists", "Hassas uç nokta mevcut (HTTP 405). Düz bir GET, yalnız-POST bir uç noktanın korunup korunmadığını GÖSTERMEZ; erişim durumu doğrulanmadı.", "The sensitive endpoint exists (HTTP 405). A plain GET cannot show whether a POST-only endpoint is protected; its access state was NOT verified.");
+        put("f.aiapp.reach.gated", "Hassas uç nokta kimlik doğrulama istiyor (401/403).", "The sensitive endpoint asks for authentication (401/403).");
+        put("f.aiapp.reach.none", "Hassas uç noktadan anlamlı bir yanıt alınmadı; yalnızca çatının varlığı tespit edildi.", "No meaningful answer from the sensitive endpoint; only the framework's presence was established.");
+        put("f.aiapp.vuln.header", "Bu çatının bilinen zafiyetleri:", "Known vulnerabilities of this framework:");
+        put("f.aiapp.vuln.affected", "{0} ({1}) — etkilenen sürümler {2}; kurulu sürüm {3} bu aralıkta: ETKİLENİYOR.", "{0} ({1}) — affected versions {2}; installed version {3} is in range: AFFECTED.");
+        put("f.aiapp.vuln.notaffected", "{0} — etkilenen sürümler {1}; kurulu sürüm {2} bu aralıkta değil.", "{0} — affected versions {1}; installed version {2} is not in range.");
+        put("f.aiapp.vuln.unverified", "{0} ({1}) — etkilenen sürümler {2}. Kurulu sürüm okunamadığı için etkilenip etkilenmediği DOĞRULANMADI.", "{0} ({1}) — affected versions {2}. The installed version could not be read, so whether it is affected was NOT verified.");
+        put("f.aiapp.exp", "Yalnızca düz GET istekleri gönderildi; hiçbir sömürü yükü gönderilmedi ve sömürü denenmedi.", "Only plain GET requests were sent; no exploit payload was sent and no exploitation was attempted.");
         put("f.aiapp.rem", "{0} çatısını internete kapatın (ağ segmentasyonu / VPN / zorunlu kimlik doğrulama); en son sürüme yükseltin; yönetim ve kod-çalıştırma uç noktalarını kısıtlayın.", "Remove the {0} framework from internet exposure (network segmentation / VPN / enforced authentication); upgrade to the latest version; restrict administrative and code-execution endpoints.");
-        put("f.kev.note", "⚠ AKTİF SÖMÜRÜLÜYOR: aşağıdaki CVE'ler vahşi doğada aktif olarak sömürülüyor (CISA KEV / gözlemlenen saldırılar) — öncelikli olarak giderin: {0}", "⚠ ACTIVELY EXPLOITED: the following CVEs are being exploited in the wild (CISA KEV / observed attacks) — prioritize remediation: {0}");
+        put("f.kev.note", "⚠ {0}, CISA Bilinen Sömürülen Zafiyetler (KEV) kataloğunda (eklenme: {1}) — öncelikli giderin.", "⚠ {0} is in the CISA Known Exploited Vulnerabilities (KEV) catalog (added {1}) — prioritise remediation.");
         put("f.ra.serverver.desc", "Yanıtta sunucu sürümü ifşa edildi: {0}", "Server version disclosed in response: {0}");
         put("f.ra.serverver.ev", "Server: {0}", "Server: {0}");
         put("f.ra.serverver.exp", "Saldırganlar bu sürümdeki bilinen zafiyetleri araştırabilir.", "Attackers can search for known vulnerabilities in this version");

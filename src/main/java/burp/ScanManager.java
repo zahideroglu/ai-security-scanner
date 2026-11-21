@@ -258,7 +258,7 @@ public class ScanManager {
                 try { f.setHttpRequest(new String(seed.getRequest(), "UTF-8")); } catch (Exception ignore) {}
                 aiJudge(f, judged);                        // AI confirm/refute + suppress-unless-confirmed flag
                 if (shouldSuppress(f)) continue;           // AI refuted / unavailable / undecided → not proven
-                independentSecondPass(f);                  // re-sample: CONFIRMED vs NEEDS-REVIEW
+                replayCheck(f);                            // re-sample: stable vs NEEDS-REVIEW
                 return f;
             }
             return null;
@@ -269,36 +269,36 @@ public class ScanManager {
     }
 
     /**
-     * Run the INDEPENDENT second verification pass on a finding that already passed the first gate, then
-     * fold its three-way outcome into the finding:
-     *   REPRODUCED      → keep CONFIRMED (independent sample agrees);
-     *   NOT_REPRODUCED  → flag NEEDS-REVIEW (surface it, but cap severity — not silently confirmed/dropped);
-     *   UNAVAILABLE     → first-pass result stands (host blocked / no replayable bundle).
+     * Reproducibility check on a finding that already passed the first gate: its reproduction bundle is sent
+     * again and the same ownership test is applied to the fresh responses (see {@link burp.scan.ReplayVerifier}
+     * for exactly what this does and does not establish).
+     *   REPRODUCED      → the result is stable; the finding stands;
+     *   NOT_REPRODUCED  → flag NEEDS-REVIEW (surface it, cap severity — neither confirmed nor dropped);
+     *   UNAVAILABLE     → first-pass result stands (host blocked / no complete bundle).
      * Best-effort: never throws into the caller.
      */
-    private void independentSecondPass(Finding f) {
+    private void replayCheck(Finding f) {
         try {
             if (f == null || !f.hasReproBundle()) return;
-            burp.scan.IndependentVerifier iv = new burp.scan.IndependentVerifier(
-                    callbacks, helpers, aiReady() ? aiClient : null, globalRateLimiter, stdout, stderr);
-            burp.scan.IndependentVerifier.Outcome o = iv.verify(f);
-            switch (o) {
+            burp.scan.ReplayVerifier rv = new burp.scan.ReplayVerifier(
+                    callbacks, helpers, globalRateLimiter, stdout, stderr);
+            switch (rv.verify(f)) {
                 case REPRODUCED:
-                    f.addVerificationStep(burp.i18n.I18n.t("indep.reproduced"));
+                    f.addVerificationStep(burp.i18n.I18n.t("replay.reproduced"));
                     break;
                 case NOT_REPRODUCED:
                     f.setNeedsReview(true);
                     f.setOracleVerdict(burp.Finding.OracleVerdict.INCONCLUSIVE);
                     f.setConfidence(Math.min(f.getConfidence(), 0.5)); // caps effective severity to Medium
-                    f.addVerificationStep(burp.i18n.I18n.t("indep.needsReview"));
+                    f.addVerificationStep(burp.i18n.I18n.t("replay.needsReview"));
                     break;
                 case UNAVAILABLE:
                 default:
-                    f.addVerificationStep(burp.i18n.I18n.t("indep.unavailable"));
+                    f.addVerificationStep(burp.i18n.I18n.t("replay.unavailable"));
                     break;
             }
         } catch (Exception e) {
-            if (stderr != null) stderr.println("[independentSecondPass] " + e.getMessage());
+            if (stderr != null) stderr.println("[replayCheck] " + e.getMessage());
         }
     }
 
@@ -1410,18 +1410,29 @@ public class ScanManager {
                 if (ui != null) ui.prepareSiteScan((host == null ? "?" : host) + " · AI uygulama yüzeyi", 1);
                 burp.engine.StageListener l = (ui != null) ? ui : new burp.engine.LoggingStageListener(stdout);
                 l.onStageStart(burp.engine.DetectionStage.RECON);
-                if (host != null && aiFwProbedHosts.add(host.toLowerCase(java.util.Locale.ROOT))) {
+                // Once per host:port per Burp session. The key is recorded only AFTER a probe has completed, so
+                // a run that was blocked or failed is retried next time, and a skipped re-run says "already
+                // probed" instead of the misleading "not detected".
+                int port = helpers.analyzeRequest(seed).getUrl().getPort();
+                String key = host == null ? null : host.toLowerCase(java.util.Locale.ROOT) + ":" + port;
+                boolean alreadyProbed = key != null && aiFwProbedHosts.contains(key);
+                boolean blocked = host != null && globalRateLimiter.isHostBlocked(host);
+                if (key != null && !alreadyProbed && !blocked) {
                     burp.recon.AiFrameworkProbe fwp = new burp.recon.AiFrameworkProbe(callbacks, helpers, stdout);
                     java.util.Set<String> seen = new java.util.HashSet<>();
+                    // No AI adjudication: this is a factual fingerprint, and the judge would only be shown the
+                    // seed's unrelated request/response.
                     for (Finding f : fwp.probe(seed, globalRateLimiter, l)) {
-                        aiJudge(f, seed);
                         if (reportFindingDeduped(seed, f, "ai-framework", "AI Framework Exposure", seen)) found[0]++;
                     }
+                    aiFwProbedHosts.add(key);
                 }
                 l.onStageComplete(burp.engine.DetectionStage.RECON,
                         burp.engine.StageResult.ok(burp.engine.DetectionStage.RECON,
-                                found[0] > 0 ? (found[0] + " AI uygulama çatısı ifşası")
-                                             : "AI uygulama çatısı tespit edilmedi"));
+                                alreadyProbed ? "bu host bu oturumda zaten yoklandı — yeniden istek gönderilmedi"
+                                : blocked ? "host WAF devre-kesicisi açık — yoklanmadı (sonra yeniden denenecek)"
+                                : found[0] > 0 ? (found[0] + " AI uygulama çatısı ifşası")
+                                               : "AI uygulama çatısı tespit edilmedi"));
             } catch (Exception e) {
                 stderr.println("[ai-framework] error: " + e.getMessage());
                 aborted[0] = true;
