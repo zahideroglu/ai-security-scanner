@@ -31,7 +31,7 @@ Bu, ölçülmüş bir ürün değil, çalışan bir araştırma aracıdır.
 
 - **Doğrulanan:** JDK 8 ile derlenir; birim testleri (`./gradlew test`, JDK 12) saf karar mantığını kapsar (hangi HTTP metodunun gönderilebileceği, WAF devre-kesicisi, erişim-kontrol kapısı, oturum/giriş sayfası tespiti, Türkçe yerel ayar dahil sınıflandırma, "farklı hesap" kanıtı, kimlik bilgisi redaksiyonu).
 - **Doğrulanmayan:** **Tespit kalitesi ölçülmedi.** [`docs/benchmark.md`](docs/benchmark.md) bir puan kartı tanımlar ama koşu geçmişi boştur; precision/recall rakamı yoktur. Her bulguyu doğrulanması gereken bir ipucu olarak ele alın. Kasım 2026 denetim düzeltmeleri birim testlidir, canlı bir hedefe karşı Burp içinde henüz denenmemiştir.
-- **Bilinen sınırlar:** tek-kimlik IDOR yalnız sayısal id değiştirir ve adayı ancak AI onayından sonra raporlar; çapraz-sahip BOLA bir bulguyu ancak iki kimliğin farklı hesap olduğu kanıtlanınca kesinleştirir (pratikte en az iki hesabın login profili gerekir); POST ile okuma yapan API'ler yalnız test-ortamı onayıyla test edilir; çıplak 403 ile engelleyen bir WAF devre-kesici tarafından fark edilmez; ajan istemleri henüz redakte edilmiyor. Enterprise Gateway sağlayıcısı, zincir-saldırı motoru, OpenAPI içe aktarıcı ve Mass Assignment modülü şu haliyle kullanılabilir değildir. Ayrıntı: [README.md](README.md#-status-and-limitations).
+- **Bilinen sınırlar:** tek-kimlik IDOR yalnız sayısal id değiştirir ve adayı ancak AI onayından sonra raporlar; çapraz-sahip BOLA bir bulguyu ancak iki kimliğin farklı hesap olduğu kanıtlanınca kesinleştirir (pratikte en az iki hesabın login profili gerekir); POST ile okuma yapan API'ler yalnız test-ortamı onayıyla test edilir; çıplak 403 ile engelleyen bir WAF devre-kesici tarafından fark edilmez; ajan istemleri henüz redakte edilmiyor. Enterprise Gateway sağlayıcısı şu haliyle kullanılabilir değildir. Ayrıntı: [README.md](README.md#-status-and-limitations).
 
 ---
 
@@ -62,7 +62,7 @@ Bu, ölçülmüş bir ürün değil, çalışan bir araştırma aracıdır.
 
 > **SQLi ve XSS bilinçli olarak KAPSANMAZ** — Burp bunları iyi yapıyor; AppSecHunter erişim-kontrol boşluğuna yoğunlaşır.
 
-Deterministik modüller (opt-in katman): IDOR (A01, yalnız sayısal id), Access Control (A01), Misconfiguration (A05), SSRF/Open Redirect (A10), CAPTCHA bypass, Brute Force (A07), File Upload (A04/A05) ve bağımsız B-serisi modülleri (B01 hata zorlama, B02 TRACE/OPTIONS, B03 transport, B04 içerik keşfi, B05 param tahmini, B06 brute force). Mass Assignment modülü şu an devre dışıdır.
+Deterministik modüller (opt-in katman): IDOR (A01, yalnız sayısal id), Access Control (A01), Misconfiguration (A05), SSRF/Open Redirect (A10), CAPTCHA bypass, Brute Force (A07), File Upload (A04/A05) ve bağımsız B-serisi modülleri (B01 hata zorlama, B02 TRACE/OPTIONS, B03 transport, B04 içerik keşfi, B05 param tahmini, B06 brute force).
 
 ---
 

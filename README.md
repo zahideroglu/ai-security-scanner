@@ -62,7 +62,7 @@ This is a working research tool, not a measured product. What that means concret
 - *APIs that read with POST* (gateway / RPC style) are tested only with the test-environment consent, because the same replay would re-submit a real write.
 - *WAF breaker*: a WAF that blocks with a bare 403 and no recognisable block page is not detected.
 - *Agent*: its prompts are not yet credential-redacted; its read-only guard checks the base request's method, and a model-supplied path or method-override header is not yet re-validated against Burp's scope exclusions.
-- *Not usable as shipped*: the Enterprise Gateway provider (its token endpoint is a placeholder with no setting), the chain-attack engine and workflow analyzer (wired, but they cannot currently produce a result), the OpenAPI importer (not wired), the Mass Assignment module (disabled, no switch), guided mode.
+- *Not usable as shipped*: the Enterprise Gateway provider (its token endpoint is a placeholder with no setting).
 - Built on the legacy Burp Extender API. The local database is one file shared by all engagements.
 
 ---
@@ -77,13 +77,13 @@ This is a working research tool, not a measured product. What that means concret
 - 🚦 **WAF/FW evasion — "min istek, maks bulgu"** — a single global `burp.engine.SharedRateLimiter` funnels every target request under a configurable **per-minute ceiling** (default 100/min) + per-second smoothing + jitter (FW protection), plus a reactive **per-host WAF circuit-breaker** (`noteResult` / `isHostBlocked`, slow-on-first-signal, 15 min host cool-down; the 25 s bounded send applies to the deterministic engine's probes). See [WAF/FW evasion](#-waffw-evasion-min-istek-maks-bulgu).
 - 🔑 **Banking-grade login profiles** — capture from proxy history; **field-mapping pickers** choose which body field is `{user}`/`{pass}` (for complex JSON logins where auto-detect can't); **body-carried session** auto-config (token injected into a JSON field like Gateway `sessionToken`, not an `Authorization` header); **Copy** a profile; **search** the history picker; **OTP/STS login warning**; and rich `LoginManager` diagnostics (HTTP status, empty-vs-missing token, response preview) instead of a dead-end "token not found".
 - 🧭 **AI-only by default** — `heuristicScanEnabled = false` and `contentDiscoveryEnabled = false`: the deterministic OWASP-module barrage and `/logs`,`/api` directory brute-forcing are off; the access-control layer (matrix + scenario BOLA + agentic) still runs. Flip either flag in settings to re-enable.
-- 🌍 **Bilingual UI (TR/EN)** — `burp.i18n.I18n` catalog (800+ keys) + language switch; finding text renders in the selected language. Not yet bilingual: the DOCX report (Turkish), generated PoC text and some verification notes.
+- 🌍 **Bilingual UI (TR/EN)** — `burp.i18n.I18n` catalog (800+ keys) + language switch; finding text renders in the selected language. Not yet bilingual: the DOCX report (Turkish) and some verification notes.
 - 📦 **Secrets** — `burp.SecretsProvider` resolves keys env → `~/.appsechunter/secrets.json` → a jar-bundled `/secrets.json`. The bundled file is left **out** of the jar unless you build with `-PbundleSecrets=true`.
 
 ### Core engine
 - ⚡ **Fast deterministic OWASP engine** — an **opt-in** heuristic layer (`heuristicScanEnabled`, off by default) of active modules, parallel request sending, global rate limiting, dedup. Per-endpoint time depends on the rate limits (not measured).
 - 🤖 **Cloud or local AI** — OpenAI-compatible cloud endpoint or a local model (Ollama / LM Studio / llama.cpp) with presets, model auto-discovery, and a connection test.
-- 🧭 **Staged AI detection pipeline** — 7 visible stages (Recon → Hypothesis → Test Plan → Execute → Analyze → Verify → Report). Runs are automatic; the guided (approve-each-stage) mode is not wired.
+- 🧭 **Staged AI detection pipeline** — 7 visible stages (Recon → Hypothesis → Test Plan → Execute → Analyze → Verify → Report).
 - 🌐 **Two scan scopes** — single request, or **Whole Site + History** (site map + proxy history, merged + deduped; POST/parameterized prioritized).
 - 📊 **Visual Detection tab** — per-run sub-tabs, live Active Tests table, counters, progress bar, request/response preview per row.
 
@@ -102,7 +102,6 @@ This is a working research tool, not a measured product. What that means concret
 - 🔐 **Authorization Matrix (Yetki Matrisi)** — role × endpoint access-control matrix built on `MultiSessionTester.replayAs`. Automatically harvests roles from proxy history (`SessionHarvester`) and tests every combination.
 - 🎯 **AccessOracle** — each cell is `GRANTED / DENIED / ERROR`. Three violation rules: V1 an anonymous caller is granted a protected path; V2 a low-rank role is granted a privileged path; V3 two identities receive the *same* object that carries personal data (deterministic comparison, reported as needs-review — the matrix has no ownership information).
 - 📋 **Visual matrix tab** — colour-coded grid, CSV and HTML export.
-- 📂 **OpenAPI importer** — `burp/spec/OpenApiImporter` exists but is **not wired** to any UI action yet.
 - ⚠️ **Mutating-method consent** — POST/PUT/PATCH matrix replays run only with the per-scan test-environment consent; a DELETE is never replayed.
 
 ### v2.0 — Report-reproduction probes
@@ -123,7 +122,7 @@ This is a working research tool, not a measured product. What that means concret
 ### General
 - 💬 **Security Assistant** — built-in chatbot for vulnerability questions, exploitation guidance, and remediation advice.
 - 🛡️ **Per-scan safety gate** — when the heuristic layer is on, its intrusive tests (brute force, file upload, active SSRF) are enabled, and every scan that would fire them — from the context menu or the Copilot — first shows a **per-scan confirmation dialog**. State-changing replays need a separate test-environment consent; `burp.scan.MethodPolicy` is the single rule for which HTTP methods may be sent.
-- 🔎 **Single Findings view** — all findings in one place with run-level de-duplication, Burp Issues integration, PoC generation, and export.
+- 🔎 **Single Findings view** — all findings in one place with run-level de-duplication, Burp Issues integration, a reproduction note per finding (recorded requests with credentials stripped — no exploit code), and export.
 
 ---
 
@@ -137,7 +136,7 @@ This is a working research tool, not a measured product. What that means concret
 | **Agentic BOLA** *(v2.1)* | adaptive, budgeted | AI drives cross-owner + multi-step scenarios using the ownership map; owns stages + reports internally. |
 | **Ambient Copilot** (passive) | instant, LLM-free | Watches proxy traffic, scores endpoints, surfaces Opportunities while you work. |
 | **Agentic / Playbook** (AI pentester) | adaptive, budgeted | ReAct loop specialized by playbooks; hunts access-control / logic / auth flaws. Manual or autonomous. |
-| **AI Staged** (Automatic / Guided) | slower (per-request AI) | Deep recon→plan→execute→verify with optionally-approved stages. |
+| **AI Staged** | slower (per-request AI) | Recon→plan→execute→verify, shown stage by stage. |
 
 ### OWASP module coverage (deterministic)
 
@@ -148,7 +147,6 @@ This is a working research tool, not a measured product. What that means concret
 | **IDOR** | A01 | **Numeric** id swap (neighbour ids) in URL path, params **and nested/array JSON bodies**; **ownership-aware** (public + own-data discriminators); reported after AI confirmation. Non-numeric ids (UUIDs) are not swapped here — the chain tester handles ids taken from other responses |
 | **Access Control** | A01 | Auth/cookie removal + JWT `alg=none` forgery → resource still served (write-IDOR lives in the cross-owner tester, not this module) |
 | **Misconfiguration** | A05 | Missing security headers, CORS reflection, version banners, insecure cookie flags |
-| **Mass Assignment** | A08 | Extra privileged fields accepted on write endpoints — **disabled; there is currently no switch to enable it** |
 | **SSRF / Open Redirect** | A10 | Open redirect; cloud-metadata SSRF probe (intrusive, no out-of-band confirmation) |
 | **CAPTCHA bypass** | — | Weak/omittable CAPTCHA on protected flows |
 | **Brute Force** | A07 | Missing rate-limit / account-lockout on login (intrusive) |
@@ -340,7 +338,7 @@ AppSecHunter ▸
 |-----|-------------|
 | **Scanner** | Interactive per-request scan tabs + AI chat |
 | **Detection** | Live, persistent per-run view: stages, Active Tests table, B-series probe results, request/response preview |
-| **Findings** | Global de-duplicated findings list; AI-adjudicated items flagged; PoC, export, false-positive marking |
+| **Findings** | Global de-duplicated findings list; needs-review leads flagged; reproduction note, evidence bundle, SARIF export, false-positive marking |
 | **Yetki Matrisi** | Authorization Matrix — role × endpoint colour-coded grid; CSV/HTML export; **🔐 Login Profilleri** button (fresh-session login profiles, moved here 2026-06-25) |
 | **Copilot** | Ambient Opportunities feed, context-aware chat, hunter kill switch + budget meter |
 | **Settings** | AI provider, Detection Engine, Ambient Copilot, Authorization Matrix configuration |
@@ -395,8 +393,8 @@ src/main/java/burp/
 │   ├── LoginProfileBuilder.java #   pure-logic: draft profile, field mapping, token JSON-path + body-carried detect
 │   └── LoginManager.java        #   mints fresh sessions per scan; rich test diagnostics
 │
-├── spec/                        # NEW v2
-│   └── OpenApiImporter.java     #   parse OpenAPI 3.x specs → endpoint seed list
+├── spec/
+│   └── SyntheticHttpRequestResponse.java  # a request/response built by the tool (fresh-session replays)
 │
 ├── ai/                          # AI adjudication layer
 │   ├── AIFalsePositiveFilter.java  # reused as adjudicator for all findings + matrix cells
@@ -415,7 +413,6 @@ src/main/java/burp/
 │   └── modules/                 #   (InjectionModule + GraphQL removed — Burp covers SQLi/XSS)
 │       ├── IdorModule.java          # ownership-aware + nested-JSON + AI body-diff
 │       ├── AccessControlModule.java
-│       ├── MassAssignmentModule.java
 │       ├── CaptchaBypassModule.java
 │       ├── MisconfigModule.java
 │       ├── SsrfRedirectModule.java
@@ -434,12 +431,10 @@ src/main/java/burp/
 │
 ├── engine/                      # AgentPentestEngine (ReAct) + SharedRateLimiter (global WAF/FW funnel) + RunControl (stop signal)
 ├── report/                      # ReproStep/ReproExporter (curl, HAR), Standards (CVSS/OWASP/WSTG), SarifWriter, DOCX report
-├── recon/                       # NEW — AiEndpointDiscoverer, ForcedBrowser, ParamMiningTester (surface + hidden params)
+├── recon/                       # AiEndpointDiscoverer (behind contentDiscoveryEnabled), AiFrameworkProbe
 ├── i18n/                        # I18n catalog (800+ keys, TR/EN) + I18nUI + Glyphs
 ├── playbook/                    # Playbook, PlaybookLibrary, PlaybookRouter (+ resources/playbooks/*.md)
-├── api/ChainAttackDetector.java
-├── businesslogic/WorkflowAnalyzer.java
-└── PoCGenerator.java / FilterEngine.java / ColorScheme.java
+└── PoCGenerator.java (reproduction note) / FilterEngine.java / ColorScheme.java
 
 src/main/resources/
 ├── secrets.json                 # OPTIONAL (gitignored); packaged only with -PbundleSecrets=true
@@ -459,6 +454,11 @@ src/main/resources/
 - **AI-framework fingerprint** — Langflow / Flowise / LangServe / Ollama, with plain GETs only (`AiFrameworkProbe`).
 - **Agent** — per-class technique notes in the system prompt (`AttackTechniques`); a pre-flight gate that skips dead or blocked endpoints before any request or LLM call.
 - **Reproducibility check** — a finding's evidence bundle is re-sent before it is reported as confirmed (`ReplayVerifier`); results that do not reproduce are surfaced as needs-review.
+
+**Removed**
+- Features that could not work as shipped: the chain-attack engine and the AI workflow analyzer (their requests were malformed, and repaired as written they would have replayed captured POSTs), the OpenAPI importer (never wired), the Mass Assignment module (disabled, no switch), guided mode (never called), and two dead scan paths with the path wordlist and parameter-mining probes only they used.
+- The PoC generator's generic attack templates and its "exploit" prompt. "Generate PoC" now produces a reproduction note from the recorded requests, with credentials stripped.
+- Thirteen documents describing versions 1.x–3.0 of a UI that no longer exists.
 
 **Fixed (audit of the whole code base)**
 - *Safety*: read-only mode is read-only (`MethodPolicy`); a DELETE is never replayed; Copilot actions use the same consent as the menu; `contentDiscoveryEnabled` is honoured; the settings panel no longer repoints the AI client at the hosted endpoint; credentials are redacted from the Copilot / PoC / workflow prompts; `secrets.json` is no longer packaged by default.
@@ -515,7 +515,7 @@ src/main/resources/
 - `ScenarioAccessTester` — cross-owner replay (attacker A tries object owned by B≠A), negative control (invalid id), AI `judgeAccessControl` with three-way comparison. Finding: **BOLA (Ground-Truth)**. Cap: 80 tests.
 - `ScanManager.runScenarioAccessHunt` — RECON (harvest → validate → build model → log summary) → EXECUTE → REPORT (deduped). GET-only unless `includeMutating` consented.
 - `AgentPentestEngine.setAccessModel(model)` — injects full ownership map into agent context; ReAct agent drives provable cross-owner / multi-step scenarios via existing actions.
-- `ScanManager.runAgenticAccessHunt` — harvest + validate → register sessions into `MultiSessionTester` → build model → run agentic driver.
+- `ScanManager.runAgenticAccessHunt` — harvest + validate → register sessions into `MultiSessionTester` → build model → run agentic driver. *(Later folded into `runScenarioAccessHunt`; the stand-alone method was removed in 2026-11.)*
 
 **One-click "Hepsini Tara" (menu-v5)**
 - Context menu consolidated to **3 items** in a single `AppSecHunter ▸` submenu: *Hepsini Tara*, *Sadece bu istek*, *Add Session*.
@@ -538,7 +538,7 @@ src/main/resources/
 - `SessionHarvester` auto-discovers roles from proxy history (no manual session setup needed).
 - `AccessOracle` V1 (status diff) / V2 (body-length diff) / V3 (AI body diff) verdict rules.
 - Colour-coded **Yetki Matrisi** tab + CSV/HTML export. `ScanManager.runAuthMatrix`.
-- `OpenApiImporter` (`burp/spec`) parses OpenAPI 3.x specs → endpoint seed list.
+- `OpenApiImporter` (`burp/spec`) parses OpenAPI 3.x specs → endpoint seed list. *(Never wired to the UI; removed in 2026-11.)*
 - Mutating-method (POST/PUT/DELETE) consent dialog before replaying.
 
 **Report-Reproduction Probes (B-series)**
@@ -567,7 +567,7 @@ src/main/resources/
 - **Security Assistant** chatbot; simplified 2-item context menu.
 
 ### v1.1.0 (2025)
-- Chain Attack engine, business-logic testing, thread-safety improvements.
+- Chain Attack engine, business-logic testing, thread-safety improvements. *(The chain engine was removed in 2026-11.)*
 
 ### v1.0.0 (2024)
 - Initial AI-powered scanning release.
