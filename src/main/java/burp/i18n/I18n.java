@@ -616,6 +616,26 @@ public final class I18n {
         put("findings.msg.generatingPoC", "⏳ Kavram Kanıtı (PoC) üretiliyor...", "⏳ Generating Proof of Concept...");
         put("findings.msg.pocFailed", "PoC üretilemedi:", "Failed to generate PoC:");
         put("findings.dialog.poc.title", "PoC —", "PoC for");
+        // Reproduction note (burp.PoCGenerator) — evidence only, no payloads
+        put("poc.noFinding", "Bulgu seçilmedi.", "No finding selected.");
+        put("poc.heading", "Yeniden üretim notu", "Reproduction note");
+        put("poc.ai.heading", "Özet (AI tarafından yazıldı — aşağıdaki kayıtlarla karşılaştırın)", "Walkthrough (written by the AI — check it against the records below)");
+        put("poc.severity", "Önem", "Severity");
+        put("poc.confidence", "Güven", "Confidence");
+        put("poc.needsReview", "⚠ Bu doğrulanmış bir bulgu değil, doğrulanması gereken bir ipucudur.", "⚠ This is a lead to verify, not a confirmed finding.");
+        put("poc.what", "Ne gözlendi", "What was observed");
+        put("poc.transactions", "Kaydedilen istekler", "Recorded requests");
+        put("poc.transactions.bundle", "Tarama sırasında gönderilen kanıt istekleri, sırasıyla. Kimlik bilgileri <redacted> ile değiştirildi; canlı oturumla tekrar oynatmak için bulgunun 'Kanıt Paketi' menüsünü kullanın.", "The evidence requests sent during the scan, in order. Credentials are replaced with <redacted>; to replay with a live session use the finding's 'Reproduction Bundle' menu.");
+        put("poc.transactions.single", "Bulguyla ilişkili istek (kimlik bilgileri <redacted> ile değiştirildi):", "The request associated with the finding (credentials replaced with <redacted>):");
+        put("poc.transactions.none", "Bu bulgu için kaydedilmiş bir istek yok.", "No request was recorded for this finding.");
+        put("poc.answered", "Yanıt", "Answered");
+        put("poc.verify", "Nasıl doğrulanır", "How to verify");
+        put("poc.verify.access", "'Saldırı' isteğini, nesnenin sahibi OLMAYAN bir hesabın oturumuyla gönderin. Doğru korunan bir sistem 403 ya da 404 döner ve başka hesaba ait hiçbir veri içermez. Yanıtı negatif kontrolle (geçersiz id) ve hesabın kendi nesnesiyle karşılaştırın: sızıntı varsa yanıtta başka sahibin kimlik verisi (e-posta, hesap/müşteri no vb.) görünür. Düzeltmeden sonra aynı isteği yeniden gönderip 403/404 aldığınızı doğrulayın.", "Send the 'attack' request with the session of an account that does NOT own the object. A correctly protected system answers 403 or 404 and returns none of another account's data. Compare the answer with the negative control (invalid id) and with the account's own object: if there is a leak, another owner's identity data (e-mail, account / customer number …) is in the response. After the fix, send the same request again and confirm it gets 403/404.");
+        put("poc.verify.generic", "Yukarıdaki isteği yeniden gönderin ve yanıtı aşağıdaki kanıtla karşılaştırın. Düzeltmeden sonra aynı isteğin artık bu yanıtı üretmediğini doğrulayın.", "Send the request above again and compare the answer with the evidence below. After the fix, confirm the same request no longer produces it.");
+        put("poc.evidence", "Kanıt", "Evidence");
+        put("poc.remediation", "Düzeltme", "Remediation");
+        put("poc.truncated", "kısaltıldı", "truncated");
+        put("poc.footer", "Bu not yalnızca tarama sırasında gözlenenlerden üretildi; saldırı yükü ya da istismar kodu içermez.", "This note was produced only from what the scan observed; it contains no attack payload or exploit code.");
         put("findings.poc.heading", "💻 Kavram Kanıtı (PoC)", "💻 Proof of Concept");
         put("findings.msg.repeaterFailed", "Repeater'a gönderilemedi:", "Failed to send to Repeater:");
         put("findings.btn.sendToIntruder", "Intruder'a Gönder", "Send to Intruder");
@@ -750,7 +770,6 @@ public final class I18n {
         put("authz.dialog.autoRole", "Bu kimlik history'den otomatik bulundu (kayıtlı oturum değil), silinemez.",
                 "This identity was auto-discovered from history (not a stored session) and cannot be deleted.");
         // ---- DetectionRunView.java (34) ----
-        put("run.btn.approve", "Onayla ▶", "Approve ▶");
         put("run.btn.abort", "Durdur ✕", "Abort ✕");
         put("run.notRunYet", "Henüz çalıştırılmadı", "Not run yet");
         put("run.stage.recon", "Keşif", "Recon");
@@ -771,7 +790,6 @@ public final class I18n {
         put("run.tab.request", "İstek", "Request");
         put("run.tab.response", "Yanıt", "Response");
         put("run.target", "Hedef: {0}", "Target: {0}");
-        put("run.mode.guided", "Mod: Rehberli (her aşamayı onaylayın)", "Mode: Guided (approve each stage)");
         put("run.mode.auto", "Mod: Otomatik", "Mode: Automatic");
         put("run.preview.notReady", "(istek/yanıt henüz hazır değil)", "(request/response not ready yet)");
         put("run.preview.noRequest", "(istek yok)", "(no request)");
@@ -782,7 +800,6 @@ public final class I18n {
         put("run.endpointsScanned", "{0} / {1} uç tarandı", "{0} / {1} endpoints scanned");
         put("run.site.stopped", "Durduruldu — {0} bulgu", "Stopped — {0} findings");
         put("run.site.completed", "Tamamlandı — {0} bulgu", "Completed — {0} findings");
-        put("run.awaitingApproval", "Onay bekleniyor: {0}", "Awaiting approval: {0}");
         put("run.running", "Çalışıyor: {0}", "Running: {0}");
         // ---- BurpExtender.java (38) ----
         put("dialog.pick.emptyHistory", "Proxy history boş. Önce hedefte gezinin, sonra tekrar deneyin.", "Proxy history is empty. Browse the target first, then try again.");
@@ -810,7 +827,6 @@ public final class I18n {
         put("dialog.intrusive.test.fileupload", "File Upload", "File Upload");
         put("dialog.intrusive.test.ssrf", "Aktif SSRF (localhost / cloud metadata)", "Active SSRF (localhost / cloud metadata)");
         put("dialog.intrusive.test.cmdinjection", "Komut Enjeksiyonu (zamanlama)", "Command Injection (timing)");
-        put("dialog.intrusive.test.massassignment", "Mass Assignment / BOPLA (gövdeye yetki/sahiplik alanı enjekte)", "Mass Assignment / BOPLA (inject authorization/ownership fields into the body)");
         put("dialog.intrusive.message", "Şu AGRESİF testler etkin ve çalıştırılacak:\n  • {0}\n\nBu testler hesap kilitleme, dosya yükleme veya iç ağ erişimi riski taşır.\nYALNIZCA yetkili hedeflerde kullanın.\n\nDevam edilsin mi?", "The following AGGRESSIVE tests are enabled and will run:\n  • {0}\n\nThese tests risk account lockout, file upload, or internal network access.\nUse ONLY on authorized targets.\n\nProceed?");
         put("dialog.intrusive.title", "Agresif Test Onayı", "Aggressive Test Confirmation");
         put("dialog.addsession.prompt", "Bu oturum için rol adı girin (örn: Admin, User, Guest):", "Enter a role name for this session (e.g. Admin, User, Guest):");
@@ -939,13 +955,6 @@ public final class I18n {
         put("f.upl.unrestricted.exp", "Sunucuda çalıştırılabilir bir uzantıya sahip bir dosya yükleyin ve dosyanın depolanıp depolanmadığını VE sunulup/çalıştırılıp çalıştırılmadığını kontrol edin.", "Upload a file with a server-executable extension and check if it is stored AND served/executed.");
         put("f.upl.unrestricted.rem", "Uzantıları/içerik türlerini beyaz listeye alın, dosyaları web kök dizini dışında saklayın, dosya adlarını rastgele oluşturun.", "Whitelist extensions/content-types, store outside web root, randomize names.");
 
-        // --- MassAssignmentModule (BOPLA) ---
-        put("f.mass.bopla.desc.echo", "Uç nokta, enjekte edilen ayrıcalıklı/sahiplik özelliğini '{0}={1}' kabul etti ve dönen varlık (entity) artık bu key:value çiftini taşıyor (temel yanıtta yoktu) — ancak istek gövdesi geri yansıtıldığı için, değerin yalnızca yansıtılmadığını, gerçekten BAĞLANDIĞINI (nesneyi yeniden okuyarak) doğrulayın. Bu durum yetki yükseltmesine / sahiplik ele geçirilmesine (mass assignment / BOPLA) yol açabilir.", "The endpoint accepted an injected privileged/ownership property '{0}={1}' and the returned entity now carries that key:value pair (absent from the baseline) — but the request body is echoed back, so confirm the value was BOUND (re-read the object), not merely reflected. This may allow privilege escalation / ownership takeover (mass assignment / BOPLA).");
-        put("f.mass.bopla.desc.bound", "Uç nokta, enjekte edilen ayrıcalıklı/sahiplik özelliğini '{0}={1}' kabul etti ve dönen varlık (entity) artık bu key:value çiftini taşıyor (temel yanıtta yoktu) — özellik bağlandı. Bu durum yetki yükseltmesine / sahiplik ele geçirilmesine (mass assignment / BOPLA) yol açabilir.", "The endpoint accepted an injected privileged/ownership property '{0}={1}' and the returned entity now carries that key:value pair (absent from the baseline) — the field was bound. This may allow privilege escalation / ownership takeover (mass assignment / BOPLA).");
-        put("f.mass.bopla.ev", "enjekte edilen {0}={1} | HTTP {2} | key:value yanıtta", "injected {0}={1} | HTTP {2} | key:value in response");
-        put("f.mass.bopla.ev.echo", "enjekte edilen {0}={1} | HTTP {2} | key:value yanıtta (yankı?)", "injected {0}={1} | HTTP {2} | key:value in response (echo?)");
-        put("f.mass.bopla.exp", "Özelliğin gerçekten etkili olup olmadığını doğrulayın (nesneyi yeniden okuyun / ayrıcalığı kontrol edin).", "Verify the property actually took effect (re-read the object / check the privilege).");
-        put("f.mass.bopla.rem", "Bağlanabilir alanları sunucu tarafında beyaz listeye alın; istemci girdisini asla ayrıcalıklı/sahiplik özelliklerine bağlamayın.", "Allow-list bindable fields server-side; never bind client input to privileged/ownership properties.");
 
         // --- ErrorForcingModule (stack trace disclosure) ---
         put("f.err.stacktrace.desc", "Bozuk bir istek ({0}) HTTP {1} döndürdü ve ayrıntılı bir hata ile bir yığın izi (stack trace) / kaynak yolu / framework iç ayrıntıları sızdırdı. Bu durum, saldırganlara sunucu dosya yollarını ve bileşen ayrıntılarını ifşa eder.", "A malformed request ({0}) returned HTTP {1} with a verbose error leaking a stack trace / source path / framework internals. This exposes server file paths and component details to attackers.");
@@ -964,26 +973,7 @@ public final class I18n {
         put("f.ssrf.ssrf.exp", "İç IP aralıklarını/metadata'yı engelleyin; bir çıkış (egress) izin listesi kullanın.", "Block internal IP ranges/metadata; use an egress allow-list.");
         put("f.ssrf.ssrf.rem", "Sunucu taraflı getirme hedeflerini doğrulayın ve kısıtlayın.", "Validate and restrict server-side fetch destinations.");
 
-        // --- ForcedBrowser ---
-        put("f.fb.exposure.desc", "Zorlamalı gezinme {0} kaynağına erişilebildiğini buldu (HTTP 200). {1}", "Forced browsing found {0} reachable (HTTP 200). {1}");
-        put("f.fb.exposure.ev", "{0} → HTTP 200 ({1}b)", "{0} → HTTP 200 ({1}b)");
-        put("f.fb.exposure.exp", "{0} adresine anonim olarak gidip ifşayı doğrulayın.", "Browse to {0} anonymously and confirm the exposure.");
-        put("f.fb.exposure.rem", "Kaynağı kaldırın veya kısıtlayın; hassas dosya/yolları web sunucusunda engelleyin.", "Remove or restrict the resource; block sensitive files/paths at the web server.");
-        put("f.fb.describe.secrets", "Sırları/kimlik bilgilerini ifşa edebilir.", "May expose secrets/credentials.");
-        put("f.fb.describe.vcs", "Sürüm kontrolü metadata'sı tüm kaynak kodun ifşasına olanak tanıyabilir.", "Source-control metadata may allow full source disclosure.");
-        put("f.fb.describe.dbdump", "Bir veritabanı/yedek dökümünü ifşa edebilir.", "May expose a database/backup dump.");
-        put("f.fb.describe.mgmt", "Bir yönetim arayüzü herkese açık erişilebilir olmamalıdır.", "A management interface should not be publicly reachable.");
-        put("f.fb.describe.internals", "Sunucu/yapılandırma iç ayrıntılarını ifşa eder.", "Exposes server/config internals.");
-        put("f.fb.describe.review", "Herkese açık erişilebilir olması gerekip gerekmediğini değerlendirin.", "Review whether it should be publicly reachable.");
 
-        // --- ParamMiningTester ---
-        put("f.pmt.honored.desc", "AI ile keşfedilen gizli bir parametre '{0}={1}' uç nokta tarafından kabul ediliyor (durum {2}{3}, gövde {4}b→{5}b{6}). Orijinal istekte yoktu — iç davranışı, veriyi veya yetkilendirmeyi ifşa edebilir.", "An AI-mined hidden parameter '{0}={1}' is honoured by the endpoint (status {2}{3}, body {4}b→{5}b{6}). It was not in the original request — may expose internal behaviour, data or authorization.");
-        put("f.pmt.honored.desc.baseline", " vs taban {0}", " vs baseline {0}");
-        put("f.pmt.honored.desc.reflected", ", yansıtıldı", ", reflected");
-        put("f.pmt.honored.ev", "eklendi {0}={1} | {2}→{3} | {4}b→{5}b{6}", "added {0}={1} | {2}→{3} | {4}b→{5}b{6}");
-        put("f.pmt.honored.ev.reflected", " | yansıdı", " | reflected");
-        put("f.pmt.honored.exp", "Parametreyi elle ekleyip karşılaştırın; kısıtlı veri/davranış ifşa edip etmediğini kontrol edin.", "Add the parameter manually and compare; check whether it exposes restricted data/behaviour.");
-        put("f.pmt.honored.rem", "Belgelenmemiş istemci parametrelerini yok sayın; sunucu tarafında izin listeleri ve yetkilendirme uygulayın.", "Ignore undocumented client parameters; enforce server-side allow-lists and authorization.");
 
         // --- DetectionPipeline (attack chain / AI test wrapper labels) ---
         put("f.dp.chain.desc", "AI çok adımlı bir saldırı zinciri kurup yürüttü.\n\n{0}", "AI constructed and executed a multi-step attack chain.\n\n{0}");
@@ -1055,31 +1045,5 @@ public final class I18n {
         put("f.ao.v3.desc", "Nesne referanslı bir uç noktaya ({0} {1}) iki farklı kimlik erişebiliyor; çapraz kullanıcı/kiracı erişimini doğrulamak için AI yanıt gövdelerini karşılaştırır.", "An object-referencing endpoint ({0} {1}) is reachable by two different identities; AI compares the response bodies to confirm cross-user/tenant access.");
         put("f.ao.v3.rem", "Nesne başına sahiplik denetimlerini zorunlu kılın (nesne, çağrıyı yapana ait olmalıdır).", "Enforce per-object ownership checks (the object must belong to the caller).");
 
-        // --- ChainAttackDetector (predefined business-logic attack chains) ---
-        put("f.chain.ev.success", "Toplam {0} adımın tamamı başarıyla yürütüldü", "Successfully executed all {0} steps");
-        put("f.chain.ev.failed", "Zincir yürütmesi {0}. adımda başarısız oldu", "Chain execution failed at step {0}");
-        put("f.chain.ev.error", "Hata: ", "Error: ");
-        put("f.chain.impact.registration", "Saldırgan, doğrulama olmadan admin hesapları oluşturabilir; bu durum uygulamanın tamamen ele geçirilmesine yol açar", "Attacker can create admin accounts without verification, leading to full application compromise");
-        put("f.chain.impact.cart", "Saldırgan, ürünleri keyfi fiyatlarla satın alarak doğrudan maddi kayba neden olabilir", "Attacker can purchase items for arbitrary prices, causing direct financial loss");
-        put("f.chain.impact.pwreset", "Saldırgan, yöneticiler dahil herhangi bir kullanıcı hesabını ele geçirebilir", "Attacker can takeover any user account, including administrators");
-        put("f.chain.impact.idor", "Saldırgan, admin işlevlerine erişebilir, tüm kullanıcı verilerini görüntüleyebilir/değiştirebilir", "Attacker can access admin functionality, view/modify all user data");
-        put("f.chain.impact.apikey", "Sızdırılan kimlik bilgileri, hesabın tamamen ele geçirilmesine ve veri hırsızlığına olanak tanır", "Leaked credentials allow complete account takeover and data theft");
-        put("f.chain.impact.default", "Yetkisiz erişime olanak tanıyan kritik bir güvenlik zafiyeti", "Critical security vulnerability allowing unauthorized access");
-        put("f.chain.rem.registration", "Önerilen düzeltmeler:\n\n1. Hesap etkinleştirilmeden önce e-posta doğrulamasını zorunlu kılın\n2. İstemciden gelen rol/ayrıcalık parametrelerini asla kabul etmeyin\n3. Sunucu tarafında rol atama mantığını uygulayın\n4. Kayıt uç noktalarına hız sınırlama ekleyin\n", "Recommended fixes:\n\n1. Enforce mandatory email verification before account activation\n2. Never accept role/privilege parameters from client\n3. Implement server-side role assignment logic\n4. Add rate limiting on registration endpoints\n");
-        put("f.chain.rem.cart", "Önerilen düzeltmeler:\n\n1. Tüm fiyatları sunucu tarafında doğrulayın, istemciye asla güvenmeyin\n2. Kullanıcı başına indirim kodu kullanım limitleri uygulayın\n3. Adet değerlerini doğrulayın (negatif sayı olmamalı)\n4. Sepet verileri üzerinde bütünlük kontrolleri ekleyin\n", "Recommended fixes:\n\n1. Validate all prices server-side, never trust client\n2. Implement discount code usage limits per user\n3. Validate quantity values (no negative numbers)\n4. Add integrity checks on cart data\n");
-        put("f.chain.rem.pwreset", "Önerilen düzeltmeler:\n\n1. Kriptografik olarak güçlü, rastgele sıfırlama token'ları kullanın\n2. Tek kullanımlık token'lar uygulayın\n3. Kısa bir geçerlilik süresi ekleyin (15-30 dakika)\n4. Kullanıcı başına sıfırlama isteklerini hız sınırlamaya tabi tutun\n", "Recommended fixes:\n\n1. Use cryptographically strong, random reset tokens\n2. Implement single-use tokens\n3. Add short expiration time (15-30 minutes)\n4. Rate limit reset requests per user\n");
-        put("f.chain.rem.idor", "Önerilen düzeltmeler:\n\n1. Tüm uç noktalarda uygun yetkilendirme kontrolleri uygulayın\n2. Rastgele, tahmin edilemez tanımlayıcılar (UUID) kullanın\n3. Veri döndürmeden önce kullanıcı izinlerini doğrulayın\n4. Hassas uç noktalara yapılan tüm erişimleri günlüğe kaydedin\n", "Recommended fixes:\n\n1. Implement proper authorization checks on all endpoints\n2. Use random, unpredictable identifiers (UUIDs)\n3. Verify user permissions before returning data\n4. Log all access to sensitive endpoints\n");
-        put("f.chain.rem.apikey", "Önerilen düzeltmeler:\n\n1. API anahtarlarını veya token'ları yanıtlarda asla açığa çıkarmayın\n2. Yenileme mekanizmalı kısa ömürlü token'lar kullanın\n3. Token rotasyon politikası uygulayın\n4. API kullanımına hız sınırlama ve izleme ekleyin\n", "Recommended fixes:\n\n1. Never expose API keys or tokens in responses\n2. Use short-lived tokens with refresh mechanism\n3. Implement token rotation policy\n4. Add rate limiting and monitoring on API usage\n");
-        put("f.chain.rem.default", "Önerilen düzeltmeler:\n\n1. Uygun kimlik doğrulama ve yetkilendirme uygulayın\n2. Tüm girdileri sunucu tarafında doğrulayın\n3. En az ayrıcalık ilkesini izleyin\n4. Kapsamlı güvenlik günlüğü ekleyin\n", "Recommended fixes:\n\n1. Implement proper authentication and authorization\n2. Validate all inputs server-side\n3. Follow principle of least privilege\n4. Add comprehensive security logging\n");
-        put("f.chain.desc.registration", "Kullanıcı oluştur, e-posta doğrulamasını atla, admin'e yükselt", "Create user, bypass email verification, escalate to admin");
-        put("f.chain.scenario.registration", "1. Yeni kullanıcı hesabı oluştur\n2. E-posta doğrulamasını atla veya atlat\n3. Admin ayrıcalıkları elde etmek için rol parametresini değiştir\n4. Admin uç noktalarına eriş", "1. Create new user account\n2. Skip or bypass email verification\n3. Modify role parameter to gain admin privileges\n4. Access admin endpoints");
-        put("f.chain.desc.cart", "Ürün ekle, birden fazla indirim uygula, nihai fiyatı manipüle et", "Add items, apply multiple discounts, manipulate final price");
-        put("f.chain.scenario.cart", "1. Sepete pahalı ürünler ekle\n2. İndirim kodunu birden fazla kez uygula\n3. Adedi negatif değere manipüle et\n4. Ödeme isteğinde nihai fiyatı değiştir\n5. Manipüle edilmiş fiyatla satın almayı tamamla", "1. Add expensive items to cart\n2. Apply discount code multiple times\n3. Manipulate quantity to negative value\n4. Modify final price in checkout request\n5. Complete purchase with manipulated price");
-        put("f.chain.desc.pwreset", "Zayıf parola sıfırlama mekanizmasını istismar et", "Exploit weak password reset mechanism");
-        put("f.chain.scenario.pwreset", "1. Kurban için parola sıfırlama talep et\n2. Sıfırlama token'ını yakala veya tahmin et\n3. Token'ı birden fazla kez yeniden kullan\n4. Kurbanın parolasını sıfırla\n5. Kurban olarak giriş yap", "1. Request password reset for victim\n2. Intercept or predict reset token\n3. Reuse token multiple times\n4. Reset victim's password\n5. Login as victim");
-        put("f.chain.desc.idor", "Diğer kullanıcılara erişmek için IDOR'u istismar et, admin'e yükselt", "Exploit IDOR to access other users, escalate to admin");
-        put("f.chain.scenario.idor", "1. Kullanıcı uç noktasında IDOR zafiyeti bul\n2. Admin kullanıcıları bulmak için kullanıcı ID'lerini numaralandır\n3. Admin kullanıcı verilerine eriş\n4. Admin oturum token'larını çıkar\n5. Yalnızca admin'e özel uç noktalara eriş", "1. Find IDOR vulnerability in user endpoint\n2. Enumerate user IDs to find admin users\n3. Access admin user data\n4. Extract admin session tokens\n5. Access admin-only endpoints");
-        put("f.chain.desc.apikey", "Sızdırılan kimlik bilgileri hesabın tamamen ele geçirilmesine yol açar (harekete geçmeden önce token'ın bir CSRF/oturum token'ı değil, uzun ömürlü bir API anahtarı/access token olduğunu doğrulayın).", "Leaked credentials lead to full account compromise (verify the token is a long-lived API key/access token, not a CSRF/session token, before acting).");
-        put("f.chain.scenario.apikey", "1. Yanıttan API anahtarını/token'ını çıkar\n2. Kurban olarak kimlik doğrulamak için token'ı kullan\n3. Kurbanın hassas verilerine eriş\n4. Kurban adına işlemler gerçekleştir\n5. Erişilebilir tüm verileri dışarı sız", "1. Extract API key/token from response\n2. Use token to authenticate as victim\n3. Access victim's sensitive data\n4. Perform actions on behalf of victim\n5. Exfiltrate all accessible data");
     }
 }

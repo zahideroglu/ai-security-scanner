@@ -582,11 +582,11 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             // Deterministic module scan is opt-in (default OFF — it is the WAF-tripping probe barrage);
             // default scan is AI-only.
             if (settingsManager.getSettings().isHeuristicScanEnabled()) {
-                DetectionRunView view = detectionPanel.beginSingle(url, false);
+                DetectionRunView view = detectionPanel.beginSingle(url);
                 scanManager.runActiveScan(message, view);          // deterministic (background)
             }
             if (aiOn) {
-                DetectionRunView aiView = detectionPanel.beginSingle(url + "  ·  AI", false);
+                DetectionRunView aiView = detectionPanel.beginSingle(url + "  ·  AI");
                 scanManager.runPlaybookHunt(message, aiView);      // AI pentester (background)
             }
         });
@@ -693,10 +693,10 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
      * gets its own live Detection sub-tab. Few foreground clicks, lots of background work.
      */
     /** Launch a single-target run wired so its tab's ↻ re-fires the same scan into a fresh tab. */
-    private void rerunnableSingle(String title, boolean guided, IHttpRequestResponse seed,
+    private void rerunnableSingle(String title, IHttpRequestResponse seed,
                                   java.util.function.BiConsumer<IHttpRequestResponse, DetectionRunView> scan) {
-        DetectionRunView v = detectionPanel.beginSingle(title, guided);
-        v.setRerunAction(() -> rerunnableSingle(title, guided, seed, scan));
+        DetectionRunView v = detectionPanel.beginSingle(title);
+        v.setRerunAction(() -> rerunnableSingle(title, seed, scan));
         scan.accept(seed, v);
     }
 
@@ -755,7 +755,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             // This exact request — deterministic engine (opt-in). The seed's AI pentester is NOT launched
             // separately here: the whole-site hunt below already covers the seed endpoint (it was a
             // redundant concurrent run). The seed-only AI pentester stays on the "Sadece bu istek" menu.
-            if (heuristic) rerunnableSingle(url, false, seed, (s, v) -> scanManager.runActiveScan(s, v));
+            if (heuristic) rerunnableSingle(url, seed, (s, v) -> scanManager.runActiveScan(s, v));
 
             // Whole site + proxy history: deterministic (opt-in) OR agentic AI site hunt (default)
             if (heuristic) rerunnableSite(host + " (site+history)", seed, (s, v) -> scanManager.runSiteScan(s, v));
@@ -884,7 +884,6 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
         if (s.isBruteForceEnabled()) on.add(I18n.t("dialog.intrusive.test.bruteforce"));
         if (s.isFileUploadTestEnabled()) on.add(I18n.t("dialog.intrusive.test.fileupload"));
         if (s.isSsrfActiveEnabled()) on.add(I18n.t("dialog.intrusive.test.ssrf"));
-        if (s.isModuleMassAssignmentEnabled()) on.add(I18n.t("dialog.intrusive.test.massassignment"));
         int r = JOptionPane.showConfirmDialog(mainTabbedPane,
                 I18n.t("dialog.intrusive.message", String.join("\n  • ", on)),
                 I18n.t("dialog.intrusive.title"), JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);

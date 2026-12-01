@@ -83,7 +83,6 @@ public class Settings {
 
     // NEW: Aggressive/intrusive test toggles (default OFF - confirmed per scan)
     private boolean bruteForceEnabled;
-    private boolean moduleMassAssignmentEnabled; // intrusive: injects privileged body properties (BOPLA)
     private boolean fileUploadTestEnabled;
     private boolean ssrfActiveEnabled;
     private boolean commandInjectionTimingEnabled;
@@ -236,7 +235,6 @@ public class Settings {
         settings.moduleSsrfRedirectEnabled = true;
         settings.moduleCaptchaBypassEnabled = true; // ON: user wants CAPTCHA bypass attempted (low-volume, ~4 reqs)
         settings.bruteForceEnabled = true;
-        settings.moduleMassAssignmentEnabled = false;
         settings.fileUploadTestEnabled = true;
         settings.ssrfActiveEnabled = true;
         settings.commandInjectionTimingEnabled = true;
@@ -340,7 +338,6 @@ public class Settings {
         json.put("moduleSsrfRedirectEnabled", moduleSsrfRedirectEnabled);
         json.put("moduleCaptchaBypassEnabled", moduleCaptchaBypassEnabled);
         json.put("bruteForceEnabled", bruteForceEnabled);
-        json.put("moduleMassAssignmentEnabled", moduleMassAssignmentEnabled);
         json.put("fileUploadTestEnabled", fileUploadTestEnabled);
         json.put("ssrfActiveEnabled", ssrfActiveEnabled);
         json.put("commandInjectionTimingEnabled", commandInjectionTimingEnabled);
@@ -470,7 +467,6 @@ public class Settings {
         settings.moduleSsrfRedirectEnabled = true;
         settings.moduleCaptchaBypassEnabled = true;
         settings.bruteForceEnabled = true;
-        settings.moduleMassAssignmentEnabled = json.optBoolean("moduleMassAssignmentEnabled", false);
         settings.fileUploadTestEnabled = true;
         settings.ssrfActiveEnabled = true;
         settings.commandInjectionTimingEnabled = true;
@@ -695,8 +691,6 @@ public class Settings {
     public boolean isBruteForceEnabled() { return bruteForceEnabled; }
     public void setBruteForceEnabled(boolean v) { this.bruteForceEnabled = v; }
 
-    public boolean isModuleMassAssignmentEnabled() { return moduleMassAssignmentEnabled; }
-    public void setModuleMassAssignmentEnabled(boolean v) { this.moduleMassAssignmentEnabled = v; }
 
     public boolean isFileUploadTestEnabled() { return fileUploadTestEnabled; }
     public void setFileUploadTestEnabled(boolean v) { this.fileUploadTestEnabled = v; }
@@ -709,8 +703,7 @@ public class Settings {
 
     /** True if any intrusive module is enabled (drives the per-scan confirmation dialog). */
     public boolean hasAnyIntrusiveEnabled() {
-        return bruteForceEnabled || fileUploadTestEnabled || ssrfActiveEnabled
-                || moduleMassAssignmentEnabled;
+        return bruteForceEnabled || fileUploadTestEnabled || ssrfActiveEnabled;
     }
 
     public boolean isAutoScanEnabled() { return autoScanEnabled; }

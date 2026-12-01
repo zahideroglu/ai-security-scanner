@@ -104,8 +104,7 @@ public class AiEndpointDiscoverer {
 
             // Soft-404 / catch-all calibration: learn how the host answers a KNOWN-nonexistent path ONCE,
             // so a "200-for-everything" SPA/WAF host does not mint phantom endpoints that then re-multiply
-            // every downstream module's traffic. (ForcedBrowser already does this; this loop previously had
-            // no such guard — only a sc==0||404 check.)
+            // every downstream module's traffic.
             int softStatus = -1, softLen = -1;
             try {
                 if (limiter != null) limiter.acquire();

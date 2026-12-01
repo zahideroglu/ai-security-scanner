@@ -12,7 +12,6 @@ import burp.scan.modules.ErrorForcingModule;
 import burp.scan.modules.FileUploadModule;
 import burp.scan.modules.HttpMethodModule;
 import burp.scan.modules.IdorModule;
-import burp.scan.modules.MassAssignmentModule;
 import burp.scan.modules.MisconfigModule;
 import burp.scan.modules.ParamGuessModule;
 import burp.scan.modules.SsrfRedirectModule;
@@ -88,7 +87,6 @@ public class ActiveScanEngine {
                 new SsrfRedirectModule(),
                 new CaptchaBypassModule(),   // A07 CAPTCHA / auth-step bypass (AI-adjudicated)
                 new BruteForceModule(),      // B01 weak/guessable password (intrusive)
-                new MassAssignmentModule(),  // BOPLA / mass assignment (intrusive)
                 new FileUploadModule()
         );
     }

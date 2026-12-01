@@ -378,7 +378,7 @@ public class AssistantPanel extends JPanel {
             return;
         }
         IHttpRequestResponse rr = op.toRequestResponse();
-        DetectionRunView view = detectionPanel.beginSingle(op.url, false);
+        DetectionRunView view = detectionPanel.beginSingle(op.url);
         if (!deterministic) {
             scanManager.runPlaybookHunt(rr, view);
         } else {
