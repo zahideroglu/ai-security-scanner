@@ -214,6 +214,19 @@ public class AIFalsePositiveFilter {
      * diverse verifier lens (skeptic / identity-fields / negative-control) and confirms only
      * on a STRICT majority. Split votes are flagged for manual review. Reduces false positives.
      */
+    /**
+     * What was changed to produce the "manipulated" body. It decides what body EQUALITY means, so the two
+     * cases must never share one rule:
+     * <ul>
+     *   <li>{@link #ID_SWAP} — same identity, a different object id. Baseline = the caller's own object.
+     *       "Manipulated equals baseline" then means the id was ignored / the caller got its own data.</li>
+     *   <li>{@link #SESSION_SWAP} — the same request (same id), a different identity. Baseline = what the
+     *       first identity received. "Manipulated equals baseline" then means the second identity received
+     *       the very same object — the signature of a horizontal-access problem, not evidence against it.</li>
+     * </ul>
+     */
+    public enum AccessMode { ID_SWAP, SESSION_SWAP }
+
     public ValidationResult judgeAccessControlConsensus(String findingType, String manipulation,
                                                         String baselineBody, String manipulatedBody,
                                                         String negativeControlBody, ContextInfo context) {
@@ -221,7 +234,7 @@ public class AIFalsePositiveFilter {
         // lens calls. AutorizePro spends its LLM only when a cheap comparison is inconclusive; we do the
         // same but with our stronger ownership oracle. This fires on the FIRST encounter (the HTTP-layer
         // response cache only helps on exact repeats), so it is the real token-saving lever.
-        ValidationResult gated = accessControlGate(baselineBody, manipulatedBody, negativeControlBody);
+        ValidationResult gated = accessControlGate(AccessMode.ID_SWAP, baselineBody, manipulatedBody, negativeControlBody);
         if (gated != null) {
             stdout.println("[*] BOLA/IDOR gate: resolved deterministically → AI skipped");
             return gated;
@@ -257,23 +270,40 @@ public class AIFalsePositiveFilter {
         agg.needsManualReview = manual || (yes != 0 && yes != votes); // a split vote warrants a human look
         agg.reasoning = "Adversarial oylama " + yes + "/" + votes
                 + (agg.isValidVulnerability ? " (DOĞRULANDI)" : " (reddedildi)") + ". " + reasons.toString().trim();
+        // "false-positive" was printed even when no lens could be asked at all — which reads as a refutation.
         stdout.println("[*] BOLA/IDOR consensus: " + yes + "/" + votes + " -> "
-                + (agg.isValidVulnerability ? "real" : "false-positive"));
+                + (agg.verificationUnavailable ? "unavailable (" + unavail + " of " + votes + " lenses got no answer)"
+                   : agg.isValidVulnerability ? "real" : "false-positive"));
         return agg;
     }
 
     /**
      * Cheap deterministic gate run BEFORE the 3-lens AI vote (AutorizePro's "only spend the LLM on
-     * genuinely ambiguous cases", but using our stronger ownership oracle). Resolves the obvious cases:
-     *   • manipulated body empty / trivially small → cannot judge → unavailable (fail-closed).
-     *   • manipulated ≈ baseline (caller's own data) → NOT a cross-owner hit (deterministic false positive).
-     *   • manipulated ≈ negative control (id ignored) → NOT a vulnerability (deterministic false positive).
-     * Returns null when the case is genuinely ambiguous and MUST go to the AI vote. Ground-truth CONFIRMED
-     * findings never reach the equivalence branch — their callers only invoke the judge once the bodies are
-     * already proven distinct — so the gate can only refute a not-yet-proven candidate, never a real hit.
+     * genuinely ambiguous cases", but using our stronger ownership oracle). Static and pure — unit-tested.
+     *
+     * <p><b>ID_SWAP</b> (same identity, different id):
+     *   • manipulated empty / trivially small → cannot judge → unavailable (fail-closed);
+     *   • manipulated ≈ negative control (the id is ignored) → not a vulnerability;
+     *   • manipulated ≈ baseline AND it carries NO foreign owner tokens → the caller's own data → not a hit.
+     *     Equivalence here is fuzzy (token overlap ≥ 0.85) to absorb timestamps and nonces, so two owners'
+     *     same-shaped records can also pass it. When the manipulated body carries owner-identity tokens
+     *     (e-mail, IBAN, account / customer fields) absent from the baseline and the control, it is a
+     *     DIFFERENT owner's record that merely looks alike — that case is never refuted here; it goes to
+     *     the AI vote. (It used to be refuted with 0.9 confidence, flagging real cross-owner hits as FPs.)
+     *   • otherwise → null: genuinely ambiguous, must go to the AI vote.
+     *
+     * <p><b>SESSION_SWAP</b> (same request, different identity; control = what an anonymous caller sees).
+     * Fully deterministic — never returns null:
+     *   • manipulated ≈ control → anonymous gets it too → public → not a vulnerability;
+     *   • manipulated ≉ baseline → the second identity received different content (its own scoped data or
+     *     an error) → correctly scoped → not a vulnerability;
+     *   • manipulated ≈ baseline and it carries owner-identity tokens → two identities received the same
+     *     personal object. That is a violation unless the object is legitimately shared, which cannot be
+     *     known without ownership ground truth → valid, flagged for manual review, moderate confidence;
+     *   • manipulated ≈ baseline with no owner-identity tokens → shared / reference data → not a vulnerability.
      */
-    private ValidationResult accessControlGate(String baselineBody, String manipulatedBody,
-                                               String negativeControlBody) {
+    static ValidationResult accessControlGate(AccessMode mode, String baselineBody, String manipulatedBody,
+                                              String negativeControlBody) {
         String m = manipulatedBody == null ? "" : manipulatedBody;
         if (m.replaceAll("\\s+", "").length() < 5) {
             ValidationResult r = new ValidationResult();
@@ -282,20 +312,67 @@ public class AIFalsePositiveFilter {
             r.reasoning = "Deterministik kapı: manipüle yanıt boş/çok küçük — yargılanamaz (fail-closed).";
             return r;
         }
-        boolean eqBaseline = baselineBody != null
+        boolean eqBaseline = baselineBody != null && !baselineBody.isEmpty()
                 && OwnershipOracle.bodiesEquivalent(manipulatedBody, baselineBody);
         boolean eqControl = negativeControlBody != null && !negativeControlBody.isEmpty()
                 && OwnershipOracle.bodiesEquivalent(manipulatedBody, negativeControlBody);
-        if (eqBaseline || eqControl) {
-            ValidationResult r = new ValidationResult();
-            r.isValidVulnerability = false; r.confidence = 0.9; r.exploitability = "None";
-            r.needsManualReview = false; r.verificationUnavailable = false;
-            r.reasoning = "Deterministik kapı: manipüle yanıt "
-                    + (eqBaseline ? "taban (çağıranın kendi verisi)" : "negatif-kontrol (id yok sayılıyor)")
-                    + " ile eşdeğer → çapraz-sahip erişimi yok, AI'ya sorulmadı.";
-            return r;
+
+        if (mode == AccessMode.SESSION_SWAP) {
+            if (eqControl) {
+                return gateVerdict(false, 0.9, false,
+                        "Deterministik kapı: yanıt, kimliksiz (anonim) çağıranın gördüğüyle eşdeğer → genel kaynak.");
+            }
+            if (!eqBaseline) {
+                return gateVerdict(false, 0.8, false,
+                        "Deterministik kapı: ikinci kimlik farklı bir içerik aldı (kendi kapsamlı verisi ya da hata) "
+                                + "→ erişim kimliğe göre doğru ayrılıyor.");
+            }
+            boolean personal = !OwnershipOracle.foreignOwnerTokens(manipulatedBody, negativeControlBody).isEmpty();
+            if (!personal) {
+                return gateVerdict(false, 0.7, false,
+                        "Deterministik kapı: iki kimlik aynı içeriği aldı ama içerikte kişiye özel veri yok "
+                                + "→ paylaşılan/referans veri.");
+            }
+            return gateVerdict(true, 0.6, true,
+                    "Deterministik kapı: iki FARKLI kimlik, kişiye özel veri içeren AYNI nesneyi aldı. Nesne bu "
+                            + "kimlikler arasında meşru olarak paylaşılmıyorsa yatay erişim (BOLA) ihlalidir — "
+                            + "sahiplik bilgisi olmadan kesinleştirilemez, manuel doğrulayın.");
+        }
+
+        // ---- ID_SWAP ----
+        if (eqControl) {
+            return gateVerdict(false, 0.9, false,
+                    "Deterministik kapı: manipüle yanıt negatif-kontrol (id yok sayılıyor) ile eşdeğer "
+                            + "→ çapraz-sahip erişimi yok, AI'ya sorulmadı.");
+        }
+        if (eqBaseline) {
+            boolean foreign = !OwnershipOracle.foreignOwnerTokens(
+                    manipulatedBody, baselineBody, negativeControlBody).isEmpty();
+            if (!foreign) {
+                return gateVerdict(false, 0.9, false,
+                        "Deterministik kapı: manipüle yanıt taban (çağıranın kendi verisi) ile eşdeğer ve başka "
+                                + "bir sahibe ait kimlik verisi taşımıyor → çapraz-sahip erişimi yok, AI'ya sorulmadı.");
+            }
+            // Same shape as the caller's own record but another owner's identity data → NOT refutable here.
         }
         return null; // ambiguous → escalate to the AI vote
+    }
+
+    private static ValidationResult gateVerdict(boolean valid, double confidence, boolean manualReview, String why) {
+        ValidationResult r = new ValidationResult();
+        r.isValidVulnerability = valid;
+        r.confidence = confidence;
+        r.exploitability = valid ? "Medium" : "None";
+        r.needsManualReview = manualReview;
+        r.verificationUnavailable = false;
+        r.reasoning = why;
+        return r;
+    }
+
+    /** Deterministic judgment for a SESSION_SWAP comparison (authorization matrix): needs no AI. */
+    public static ValidationResult judgeSessionSwap(String firstIdentityBody, String secondIdentityBody,
+                                                    String anonymousBody) {
+        return accessControlGate(AccessMode.SESSION_SWAP, firstIdentityBody, secondIdentityBody, anonymousBody);
     }
 
     private String getAccessSystemPrompt() {
@@ -367,7 +444,7 @@ public class AIFalsePositiveFilter {
      * exact FP patterns that fooled the deterministic layer in real scans, so the AI rejects them too.
      */
     private String typeSpecificFpChecklist(String type) {
-        String t = type == null ? "" : type.toLowerCase();
+        String t = type == null ? "" : type.toLowerCase(java.util.Locale.ROOT);
         StringBuilder s = new StringBuilder("=== TYPE-SPECIFIC FALSE-POSITIVE CHECKS (apply strictly) ===\n");
         if (t.contains("ssrf")) {
             s.append("- SSRF is REAL only if the EVIDENCE RESPONSE contains ACTUAL fetched internal/cloud-metadata "
@@ -570,7 +647,7 @@ public class AIFalsePositiveFilter {
     /**
      * Parse AI response
      */
-    private ValidationResult parseAIResponse(JSONObject aiResponse) {
+    ValidationResult parseAIResponse(JSONObject aiResponse) {
         ValidationResult result = new ValidationResult();
 
         String content = extractContent(aiResponse);
@@ -590,6 +667,12 @@ public class AIFalsePositiveFilter {
         if (jsonStart >= 0 && jsonEnd > jsonStart) {
             try {
                 JSONObject analysis = new JSONObject(cleaned.substring(jsonStart, jsonEnd));
+                // A JSON object without any verdict member is NOT a verdict — e.g. the model wrote prose and
+                // quoted {"error":"denied"} from the response. It used to be read as "valid vulnerability"
+                // (every default was true). Leave it to the salvage / fail-closed path below.
+                if (!analysis.has("isValidVulnerability") && !analysis.has("is_vulnerable") && !analysis.has("res")) {
+                    throw new IllegalStateException("no verdict member");
+                }
                 // Prefer our schema; fall back to the AutorizePro-style {"res":"true|false|unknown"} contract.
                 result.isValidVulnerability = analysis.has("isValidVulnerability")
                         ? analysis.optBoolean("isValidVulnerability", true)
@@ -646,7 +729,7 @@ public class AIFalsePositiveFilter {
     private boolean parseResFlag(JSONObject a, boolean dflt) {
         String res = a.optString("res", null);
         if (res == null) return dflt;
-        res = res.trim().toLowerCase();
+        res = res.trim().toLowerCase(java.util.Locale.ROOT);
         return res.equals("true") || res.equals("yes") || res.equals("bypassed") || res.equals("vulnerable");
     }
 
@@ -663,7 +746,7 @@ public class AIFalsePositiveFilter {
         try {
             Matcher mf = SALV_FLAG.matcher(content);
             if (!mf.find()) return null;
-            String v = mf.group(1).toLowerCase();
+            String v = mf.group(1).toLowerCase(java.util.Locale.ROOT);
             ValidationResult r = new ValidationResult();
             boolean notVuln = v.equals("false") || v.equals("no") || v.equals("enforced") || v.equals("unknown");
             r.isValidVulnerability = !notVuln;
@@ -694,7 +777,7 @@ public class AIFalsePositiveFilter {
             return false;
         }
 
-        String responseStr = new String(response.getResponse()).toLowerCase();
+        String responseStr = new String(response.getResponse()).toLowerCase(java.util.Locale.ROOT);
 
         // Check for obvious false positives
         if (finding.getType().contains("SQL")) {
@@ -720,8 +803,8 @@ public class AIFalsePositiveFilter {
         if (finding.getType().contains("XSS")) {
             // Check if payload is actually reflected
             if (finding.getEvidence() != null) {
-                String evidence = finding.getEvidence().toLowerCase();
-                if (!responseStr.contains(evidence.toLowerCase())) {
+                String evidence = finding.getEvidence().toLowerCase(java.util.Locale.ROOT);
+                if (!responseStr.contains(evidence.toLowerCase(java.util.Locale.ROOT))) {
                     stdout.println("[-] Payload not reflected in response");
                     return false;
                 }

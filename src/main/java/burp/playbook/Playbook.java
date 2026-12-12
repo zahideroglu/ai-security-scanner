@@ -60,7 +60,7 @@ public class Playbook {
                         String line = lines[j];
                         int c = line.indexOf(':');
                         if (c <= 0) continue;
-                        String key = line.substring(0, c).trim().toLowerCase();
+                        String key = line.substring(0, c).trim().toLowerCase(java.util.Locale.ROOT);
                         String val = line.substring(c + 1).trim();
                         switch (key) {
                             case "id": if (!val.isEmpty()) id = val; break;

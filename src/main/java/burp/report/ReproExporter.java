@@ -53,11 +53,17 @@ public final class ReproExporter {
         boolean defaultPort = (s.isHttps() && s.getPort() == 443) || (!s.isHttps() && s.getPort() == 80) || s.getPort() <= 0;
         String authority = s.getHost() + (defaultPort ? "" : ":" + s.getPort());
         StringBuilder c = new StringBuilder("curl -k -i");
+        // The request asked for a compressed response: let curl decode it (--compressed sets the header
+        // itself) instead of replaying the raw Accept-Encoding and printing gzip bytes to the terminal.
+        for (String[] h : p.headers) {
+            if (h[0].equalsIgnoreCase("accept-encoding")) { c.append(" --compressed"); break; }
+        }
         if (!"GET".equalsIgnoreCase(p.method)) c.append(" -X ").append(p.method);
         for (String[] h : p.headers) {
             String name = h[0];
-            String ln = name.toLowerCase();
-            if (ln.equals("host") || ln.equals("content-length") || ln.equals("connection")) continue;
+            String ln = name.toLowerCase(java.util.Locale.ROOT);
+            if (ln.equals("host") || ln.equals("content-length") || ln.equals("connection")
+                    || ln.equals("accept-encoding")) continue;
             c.append(" \\\n  -H ").append(shellQuote(name + ": " + h[1]));
         }
         if (p.body != null && !p.body.isEmpty()) {

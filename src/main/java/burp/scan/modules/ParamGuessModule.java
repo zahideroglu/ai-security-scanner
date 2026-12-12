@@ -37,7 +37,7 @@ public class ParamGuessModule implements ScanModule {
     public boolean appliesTo(Baseline b) {
         // Focus on API/JSON GET endpoints (like a listing API) to keep false positives low.
         return b.statusCode == 200 && "GET".equalsIgnoreCase(b.method)
-                && (!b.responseIsHtml || (b.path != null && b.path.toLowerCase().contains("/api/")));
+                && (!b.responseIsHtml || (b.path != null && b.path.toLowerCase(java.util.Locale.ROOT).contains("/api/")));
     }
 
     public List<Probe> plan(Baseline b, Settings s) {

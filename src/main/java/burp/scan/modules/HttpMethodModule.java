@@ -66,7 +66,7 @@ public class HttpMethodModule implements ScanModule {
             } else if ("OPTIONS".equals(method)) {
                 String allow = headerVal(r.responseHeaders, "allow");
                 if (allow != null) {
-                    String al = allow.toLowerCase();
+                    String al = allow.toLowerCase(java.util.Locale.ROOT);
                     if (al.contains("put") || al.contains("delete") || al.contains("trace") || al.contains("patch")) {
                         // The Allow header frequently LIES (advertises verbs the server actually 405/500s on).
                         // We do NOT send a mutating PUT/DELETE to confirm (unsafe), so this stays an
@@ -91,10 +91,10 @@ public class HttpMethodModule implements ScanModule {
      * replays the request line ("TRACE / HTTP/…") and is not an HTML document.
      */
     private boolean looksLikeXstEcho(String method, String contentType, String body) {
-        if (contentType != null && contentType.toLowerCase().contains("message/http")) return true;
+        if (contentType != null && contentType.toLowerCase(java.util.Locale.ROOT).contains("message/http")) return true;
         if (body == null || body.isEmpty()) return false;
         String head = body.length() > 400 ? body.substring(0, 400) : body;
-        String low = head.toLowerCase();
+        String low = head.toLowerCase(java.util.Locale.ROOT);
         if (low.contains("<html") || low.contains("<!doctype")) return false; // SPA/page, not an echo
         return head.contains(method + " ") && low.contains("http/");          // request line echoed back
     }
@@ -102,7 +102,7 @@ public class HttpMethodModule implements ScanModule {
     private String headerVal(String joined, String name) {
         if (joined == null) return null;
         for (String line : joined.split("\n")) {
-            if (line.toLowerCase().startsWith(name.toLowerCase() + ":")) {
+            if (line.toLowerCase(java.util.Locale.ROOT).startsWith(name.toLowerCase(java.util.Locale.ROOT) + ":")) {
                 int c = line.indexOf(':');
                 return c >= 0 ? line.substring(c + 1).trim() : "";
             }

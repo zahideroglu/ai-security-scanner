@@ -1,23 +1,17 @@
 # Changelog - AppSecHunter
 
-## Unreleased — provider layer and release prep
+> The maintained changelog is the **Changelog** section of [README.md](README.md#-changelog).
+> The entries below this note describe the original 1.0 line and are kept for history only; several
+> features they mention (for example the "AI Autonomous Testing" menu item) no longer exist.
 
-### Added
-- **Anthropic (Claude) native support** through the Messages API (`x-api-key`, system prompt as a top-level field, thinking blocks dropped, `refusal` surfaced as an error).
-- **Provider presets**: OpenAI, Anthropic, Google Gemini, Azure OpenAI, OpenRouter, Mistral, DeepSeek, Groq, Together, xAI, LiteLLM proxy, vLLM server, Custom; local presets now include vLLM and LiteLLM. The chosen preset is saved and decides the request format and key header.
-- **Secret masking before cloud calls** (on by default): auth/cookie header values, JWTs, API keys, Turkish national IDs, TR IBANs and Luhn-valid card numbers become stable placeholders and are restored in the answer.
-- Automatic fallback for newer OpenAI models that reject `max_tokens` or a custom `temperature`.
-- Gateway URL and token URL fields in Settings; `gatewayApiUrl`, `gatewayTokenUrl`, `gatewayModel`, `gatewayEndpointCode` in `secrets.json` / `APPSEC_GW_*` env vars.
-- Unit and local-HTTP tests for the provider layer.
+## 2026-11 — Evidence output, full audit, fix cycle
 
-### Changed
-- Enterprise gateway: the token URL, model and payload envelope are no longer hardcoded. The envelope is only used when `gatewayEndpointCode` is set.
-- `secrets.json` is left out of the jar unless you build with `-PbundleSecrets=true`.
-- The model list refresh in Settings no longer changes the live client before Save.
-- Older internal notes moved to `docs/archive/`.
+See [README.md](README.md#-changelog) for the list: reproduction bundles, CVSS/OWASP/WSTG tags and SARIF
+export, scan marker, AI-framework fingerprint, and the audit fixes to safety, detection logic, UI state,
+the agent and login handling.
 
-### Fixed
-- Existing tests compile and pass again (stale constructor/field references, a hardcoded local log path).
+---
+
 
 ## v1.0.0 - Major Update (2025-01-09)
 

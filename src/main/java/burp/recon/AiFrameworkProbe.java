@@ -6,27 +6,43 @@ import burp.IExtensionHelpers;
 import burp.IHttpRequestResponse;
 import burp.IHttpService;
 import burp.IRequestInfo;
+import burp.authz.OwnershipOracle;
 import burp.engine.DetectionStage;
 import burp.engine.SharedRateLimiter;
 import burp.engine.StageListener;
 import burp.i18n.I18n;
+import burp.scan.KnownExploited;
 import burp.scan.RequestKit;
 
 import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Host-level fingerprint for exposed AI-application frameworks (Langflow, Flowise, LangServe,
- * an open Ollama server). These are an emerging, high-value attack surface — the "ARTEX" LLM
- * pentest framework reported by Previdian (Nov 2026) specifically hunted Langflow/Flowise for
- * code execution and file read. Burp's signature scanner does not fingerprint them.
+ * Host-level fingerprint for exposed AI-application frameworks (Langflow, Flowise, LangServe, an open
+ * Ollama server) — an attack surface Burp's signature scanner does not fingerprint.
  *
- * <p>Strictly SAFE: only benign identification GETs are sent (no exploit payloads). A known-
- * dangerous endpoint is probed with a plain GET only to learn whether it is REACHABLE and
- * whether it is auth-gated — never with the actual CVE payload. One pass per host, a handful
- * of requests, funnelled through the shared rate limiter like every other request.
+ * <p><b>Strictly safe.</b> Only plain identification GETs are sent; a known-sensitive endpoint is requested
+ * with a bare GET to learn whether it answers, never with an exploit payload.
+ *
+ * <p><b>It reports what it observed, no more.</b>
+ * <ul>
+ *   <li>A catch-all host (a single-page app that answers 200 with the same shell for every path) is
+ *       calibrated first with a path that cannot exist; a "signature" that merely equals that shell does
+ *       not count.</li>
+ *   <li>A signature is a set of markers that must ALL be present on a framework-specific path, not one word
+ *       anywhere — a blog post that mentions "LangServe" is not LangServe.</li>
+ *   <li>The installed version is read when the framework publishes it, and a known vulnerability is stated
+ *       as applicable ONLY when that version is in the affected range. With no version, the report says the
+ *       vulnerability was not verified.</li>
+ *   <li>A bare GET cannot tell whether a POST-only endpoint is protected: the 405 it gets is produced
+ *       before any authentication runs. So 405 means "the route exists", nothing about access.</li>
+ *   <li>Severity follows the evidence: High for a version confirmed affected by a KEV-listed vulnerability or
+ *       a sensitive endpoint that answers 200 without credentials; otherwise Medium or Low.</li>
+ * </ul>
  *
  * @author Zahid Eroglu
  */
@@ -42,41 +58,124 @@ public class AiFrameworkProbe {
         this.stdout = stdout;
     }
 
-    /** One framework signature + its known-dangerous (safely-probed) endpoints. */
-    private static final class Fw {
+    /** One way to recognise a framework: a path whose (lower-cased) body contains ALL the markers. */
+    static final class Sig {
+        final String path;
+        final String[] all;
+        Sig(String path, String... all) { this.path = path; this.all = all; }
+    }
+
+    /** A known vulnerability and the versions it affects. Exactly one of the two bounds is set. */
+    static final class Vuln {
+        final String cve, what;
+        final String fixedIn;          // affected: version <  fixedIn
+        final String affectedThrough;  // affected: version <= affectedThrough
+        Vuln(String cve, String what, String fixedIn, String affectedThrough) {
+            this.cve = cve; this.what = what; this.fixedIn = fixedIn; this.affectedThrough = affectedThrough;
+        }
+        boolean affects(String version) {
+            if (version == null) return false;
+            return fixedIn != null ? compareVersions(version, fixedIn) < 0
+                                   : compareVersions(version, affectedThrough) <= 0;
+        }
+        String range() { return fixedIn != null ? "< " + fixedIn : "<= " + affectedThrough; }
+    }
+
+    static final class Fw {
         final String name;
-        final String[] sigPaths;   // benign GETs that identify the framework
-        final String[] markers;    // lowercase tokens expected in a signature response
-        final String[] dangerPaths;// known-sensitive endpoints, probed with a plain GET only
-        final String cveNote;      // technical note (CVE ids / technique) — not translated
-        Fw(String name, String[] sigPaths, String[] markers, String[] dangerPaths, String cveNote) {
-            this.name = name; this.sigPaths = sigPaths; this.markers = markers;
-            this.dangerPaths = dangerPaths; this.cveNote = cveNote;
+        final Sig[] signatures;      // any ONE signature identifies the framework
+        final String versionPath;    // returns JSON with a "version" member, or null
+        final String[] sensitivePaths;
+        final Vuln[] vulns;
+        Fw(String name, Sig[] signatures, String versionPath, String[] sensitivePaths, Vuln[] vulns) {
+            this.name = name; this.signatures = signatures; this.versionPath = versionPath;
+            this.sensitivePaths = sensitivePaths; this.vulns = vulns;
         }
     }
 
-    private static final Fw[] FRAMEWORKS = {
+    // Affected ranges are the ones stated in each CVE's NVD description (checked 2026-11-21).
+    static final Fw[] FRAMEWORKS = {
             new Fw("Langflow",
-                    new String[]{"/api/v1/version", "/api/v1/config"},
-                    new String[]{"langflow"},
+                    new Sig[]{new Sig("/api/v1/version", "\"version\"", "langflow")},
+                    "/api/v1/version",
                     new String[]{"/api/v1/validate/code"},
-                    "/api/v1/validate/code — CVE-2025-3248 / CVE-2026-0768 (code execution); profile-picture path traversal CVE-2026-33497"),
+                    new Vuln[]{
+                            new Vuln("CVE-2025-3248", "unauthenticated code execution via /api/v1/validate/code", "1.3.0", null),
+                            new Vuln("CVE-2026-33497", "path traversal in the profile-picture download", "1.7.1", null)}),
             new Fw("Flowise",
-                    new String[]{"/", "/api/v1/version"},
-                    new String[]{"flowise"},
-                    new String[]{"/api/v1/openai-assistants-file", "/api/v1/get-upload-file"},
-                    "arbitrary file read — CVE-2024-36420"),
+                    new Sig[]{new Sig("/", "<title>flowise")},
+                    "/api/v1/version",
+                    new String[]{"/api/v1/openai-assistants-file"},
+                    new Vuln[]{
+                            new Vuln("CVE-2024-36420", "arbitrary file read via /api/v1/openai-assistants-file", null, "1.4.3")}),
             new Fw("LangServe",
-                    new String[]{"/", "/docs"},
-                    new String[]{"langserve"},
-                    new String[]{"/invoke", "/playground"},
-                    "exposed chain invoke/playground endpoints (prompt-injection / SSRF surface)"),
+                    new Sig[]{new Sig("/openapi.json", "/invoke", "/batch", "/stream_log")},
+                    null,
+                    new String[]{"/playground/"},
+                    new Vuln[0]),
             new Fw("Ollama",
-                    new String[]{"/api/tags", "/api/version"},
-                    new String[]{"\"models\"", "ollama"},
-                    new String[]{"/api/generate", "/api/pull"},
-                    "unauthenticated model management — resource abuse, SSRF via /api/pull"),
+                    new Sig[]{new Sig("/", "ollama is running"),
+                              new Sig("/api/tags", "\"models\"", "\"digest\"", "\"modified_at\"")},
+                    "/api/version",
+                    new String[]{"/api/tags"},
+                    new Vuln[0]),
     };
+
+    /** What a bare GET of a sensitive endpoint showed. Ordered weakest → strongest exposure. */
+    enum Reach { NONE, GATED, EXISTS, HANDLER, OPEN }
+
+    static Reach classify(int status, boolean equalsCatchAll) {
+        if (status == 200) return equalsCatchAll ? Reach.NONE : Reach.OPEN;   // answered without credentials
+        if (status == 401 || status == 403) return Reach.GATED;               // asks for credentials
+        if (status == 405) return Reach.EXISTS;                               // route exists; says nothing about auth
+        if (status == 400 || status == 422 || status == 500) return Reach.HANDLER; // reached validation/handler unchallenged
+        return Reach.NONE;
+    }
+
+    /**
+     * Severity from what was actually established.
+     * @param kevAffected       the installed version is in the affected range of a KEV-listed vulnerability
+     * @param otherAffected     the installed version is in the affected range of another known vulnerability
+     */
+    static String severityFor(boolean kevAffected, boolean otherAffected, Reach reach) {
+        if (kevAffected || reach == Reach.OPEN) return "High";
+        if (otherAffected || reach == Reach.HANDLER) return "Medium";
+        return "Low";
+    }
+
+    /** Numeric dotted-version compare ("1.10.0" > "1.9.3"); non-numeric suffixes are ignored. */
+    static int compareVersions(String a, String b) {
+        String[] pa = a.split("\\."), pb = b.split("\\.");
+        for (int i = 0; i < Math.max(pa.length, pb.length); i++) {
+            int x = i < pa.length ? leadingInt(pa[i]) : 0;
+            int y = i < pb.length ? leadingInt(pb[i]) : 0;
+            if (x != y) return x < y ? -1 : 1;
+        }
+        return 0;
+    }
+
+    private static int leadingInt(String s) {
+        int n = 0, i = 0;
+        while (i < s.length() && Character.isDigit(s.charAt(i))) { n = n * 10 + (s.charAt(i) - '0'); i++; }
+        return n;
+    }
+
+    private static final Pattern VERSION = Pattern.compile("\"version\"\\s*:\\s*\"v?(\\d+(?:\\.\\d+){1,3})");
+
+    /** The value of a JSON "version" member in a (lower-cased) body, or null. */
+    static String parseVersion(String bodyLower) {
+        if (bodyLower == null) return null;
+        Matcher m = VERSION.matcher(bodyLower);
+        return m.find() ? m.group(1) : null;
+    }
+
+    static boolean matches(Sig sig, String bodyLower) {
+        if (bodyLower == null || bodyLower.isEmpty()) return false;
+        for (String marker : sig.all) {
+            if (!bodyLower.contains(marker.toLowerCase(Locale.ROOT))) return false;
+        }
+        return true;
+    }
 
     /**
      * Fingerprint the seed's host. Returns one Finding per detected framework (empty if none).
@@ -93,59 +192,86 @@ public class AiFrameworkProbe {
                     + (ri.getUrl().getPort() > 0 && ri.getUrl().getPort() != ri.getUrl().getDefaultPort()
                         ? ":" + ri.getUrl().getPort() : "");
 
+            // Calibrate: what does this host answer for a path that cannot exist?
+            Resp catchAll = get(svc, host, "/appsechunter-" + Long.toHexString(System.nanoTime()) + "-none", limiter);
+            String shell = (catchAll != null && catchAll.status == 200) ? catchAll.bodyLower : null;
+
+            java.util.Map<String, Resp> cache = new java.util.HashMap<>(); // each path is fetched once
+
             for (Fw fw : FRAMEWORKS) {
-                String hitPath = null, hitMarker = null;
-                int hitStatus = 0;
-                for (String sp : fw.sigPaths) {
-                    Resp r = get(svc, host, sp, limiter);
-                    if (r == null || r.status == 0 || r.status == 404) continue;
-                    String marker = firstMarker(r.bodyLower, fw.markers);
-                    if (marker != null) { hitPath = sp; hitMarker = marker; hitStatus = r.status; break; }
+                Sig hit = null;
+                Resp hitResp = null;
+                for (Sig sig : fw.signatures) {
+                    Resp r = cached(cache, svc, host, sig.path, limiter);
+                    if (r == null || r.status != 200) continue;
+                    if (shell != null && OwnershipOracle.bodiesEquivalent(r.bodyLower, shell)) continue; // just the shell
+                    if (matches(sig, r.bodyLower)) { hit = sig; hitResp = r; break; }
                 }
-                if (hitPath == null) continue; // not this framework
+                if (hit == null) continue; // not this framework
 
                 if (l != null) l.onStageProgress(DetectionStage.RECON,
                         "⚠ AI uygulama çatısı tespit edildi: " + fw.name + " (" + host + ")");
 
-                // Safely check whether a known-dangerous endpoint is reachable (plain GET, no payload).
-                String dangerNote = "";
-                String severity = "Medium";
-                double confidence = 0.80;
-                for (String dp : fw.dangerPaths) {
-                    Resp r = get(svc, host, dp, limiter);
+                // Installed version, when the framework publishes one.
+                String version = null;
+                if (fw.versionPath != null) {
+                    Resp vr = cached(cache, svc, host, fw.versionPath, limiter);
+                    if (vr != null && vr.status == 200) version = parseVersion(vr.bodyLower);
+                }
+
+                // Sensitive endpoint(s): a bare GET, strongest observation wins.
+                Reach reach = Reach.NONE;
+                String reachDetail = "";
+                for (String sp : fw.sensitivePaths) {
+                    Resp r = cached(cache, svc, host, sp, limiter);
                     if (r == null) continue;
-                    if (r.status == 200 || r.status == 400 || r.status == 405 || r.status == 422 || r.status == 500) {
-                        dangerNote = dp + " → HTTP " + r.status + " (reachable, not auth-gated)";
-                        severity = "High"; confidence = 0.88;
-                        break;
-                    } else if (r.status == 401 || r.status == 403) {
-                        dangerNote = dp + " → HTTP " + r.status + " (reachable but auth-gated)";
+                    boolean isShell = shell != null && OwnershipOracle.bodiesEquivalent(r.bodyLower, shell);
+                    Reach c = classify(r.status, isShell);
+                    if (c.ordinal() > reach.ordinal()) { reach = c; reachDetail = sp + " → HTTP " + r.status; }
+                }
+
+                // Known vulnerabilities: applicable only when the version is in range.
+                boolean kevAffected = false, otherAffected = false;
+                StringBuilder vulnText = new StringBuilder();
+                for (Vuln v : fw.vulns) {
+                    if (version == null) {
+                        vulnText.append("\n• ").append(I18n.t("f.aiapp.vuln.unverified", v.cve, v.what, v.range()));
+                    } else if (v.affects(version)) {
+                        vulnText.append("\n• ").append(I18n.t("f.aiapp.vuln.affected", v.cve, v.what, v.range(), version));
+                        if (KnownExploited.isKev(v.cve)) {
+                            kevAffected = true;
+                            vulnText.append(" ").append(I18n.t("f.kev.note", v.cve, KnownExploited.kevDateAdded(v.cve)));
+                        } else {
+                            otherAffected = true;
+                        }
+                    } else {
+                        vulnText.append("\n• ").append(I18n.t("f.aiapp.vuln.notaffected", v.cve, v.range(), version));
                     }
                 }
 
-                String url = root;
-                // CVE→KEV correlation: if any cited CVE is known to be ACTIVELY EXPLOITED in the wild,
-                // flag it in the report and lift severity to at least High (attackers are using it now).
-                String exploitation = I18n.t("f.aiapp.exp", fw.cveNote);
-                java.util.List<String> kev = burp.scan.KnownExploited.matched(fw.cveNote);
-                if (!kev.isEmpty()) {
-                    exploitation = exploitation + "\n\n" + I18n.t("f.kev.note", String.join(", ", kev));
-                    if ("Medium".equals(severity)) severity = "High";
-                    confidence = Math.max(confidence, 0.90);
-                }
+                String severity = severityFor(kevAffected, otherAffected, reach);
+                double confidence = 0.85; // a full multi-marker signature on a framework-specific path
+
+                String evidence = I18n.t("f.aiapp.ev", hit.path, hitResp.status, String.join(" + ", hit.all),
+                        reach == Reach.NONE ? "—" : reachDetail)
+                        + "\n" + (version != null ? I18n.t("f.aiapp.version.known", version)
+                                                  : I18n.t("f.aiapp.version.unknown"));
+                String exploitation = I18n.t("f.aiapp.reach." + reach.name().toLowerCase(Locale.ROOT))
+                        + (vulnText.length() > 0 ? "\n" + I18n.t("f.aiapp.vuln.header") + vulnText : "")
+                        + "\n" + I18n.t("f.aiapp.exp");
+
                 Finding f = new Finding(
                         "AI Application Framework Exposure",
                         severity,
                         confidence,
-                        I18n.t("f.aiapp.desc", fw.name, url),
-                        url,
-                        I18n.t("f.aiapp.ev", hitPath, hitStatus, hitMarker,
-                                dangerNote.isEmpty() ? "—" : dangerNote),
+                        I18n.t("f.aiapp.desc", fw.name, root),
+                        root,
+                        evidence,
                         exploitation,
                         I18n.t("f.aiapp.rem", fw.name));
                 out.add(f);
                 if (stdout != null) stdout.println("[AiFrameworkProbe] " + fw.name + " @ " + host
-                        + " sev=" + severity + (dangerNote.isEmpty() ? "" : " | " + dangerNote));
+                        + " version=" + (version == null ? "?" : version) + " reach=" + reach + " sev=" + severity);
             }
         } catch (Exception ignore) {
         }
@@ -157,9 +283,20 @@ public class AiFrameworkProbe {
         Resp(int status, String bodyLower) { this.status = status; this.bodyLower = bodyLower; }
     }
 
+    private Resp cached(java.util.Map<String, Resp> cache, IHttpService svc, String host, String path,
+                        SharedRateLimiter limiter) {
+        if (cache.containsKey(path)) return cache.get(path);
+        Resp r = get(svc, host, path, limiter);
+        cache.put(path, r);
+        return r;
+    }
+
     private Resp get(IHttpService svc, String host, String path, SharedRateLimiter limiter) {
         try {
-            if (limiter != null) limiter.acquire();
+            if (limiter != null) {
+                if (limiter.isHostBlocked(host)) return null; // never probe into a tripped host
+                limiter.acquire();
+            }
             byte[] req = RequestKit.minimalGet(helpers, host, path);
             if (req == null) return null;
             IHttpRequestResponse rr = callbacks.makeHttpRequest(svc, req);
@@ -176,13 +313,5 @@ public class AiFrameworkProbe {
         } catch (Exception e) {
             return null;
         }
-    }
-
-    private static String firstMarker(String bodyLower, String[] markers) {
-        if (bodyLower == null) return null;
-        for (String m : markers) {
-            if (m != null && bodyLower.contains(m.toLowerCase(Locale.ROOT))) return m;
-        }
-        return null;
     }
 }

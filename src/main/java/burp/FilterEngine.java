@@ -105,7 +105,7 @@ public class FilterEngine {
      * Check if URL is a static file
      */
     private boolean isStaticFile(URL url) {
-        String path = url.getPath().toLowerCase();
+        String path = url.getPath().toLowerCase(java.util.Locale.ROOT);
         for (String ext : STATIC_EXTENSIONS) {
             if (path.endsWith(ext)) {
                 return true;
@@ -118,7 +118,7 @@ public class FilterEngine {
      * Check if URL is from CDN
      */
     private boolean isCDN(URL url) {
-        String host = url.getHost().toLowerCase();
+        String host = url.getHost().toLowerCase(java.util.Locale.ROOT);
         for (Pattern pattern : CDN_PATTERNS) {
             if (pattern.matcher(host).matches()) {
                 return true;
@@ -131,7 +131,7 @@ public class FilterEngine {
      * Check if URL is analytics
      */
     private boolean isAnalytics(URL url) {
-        String host = url.getHost().toLowerCase();
+        String host = url.getHost().toLowerCase(java.util.Locale.ROOT);
         for (Pattern pattern : ANALYTICS_PATTERNS) {
             if (pattern.matcher(host).matches()) {
                 return true;
@@ -144,7 +144,7 @@ public class FilterEngine {
      * Check if URL is social media
      */
     private boolean isSocialMedia(URL url) {
-        String host = url.getHost().toLowerCase();
+        String host = url.getHost().toLowerCase(java.util.Locale.ROOT);
         for (Pattern pattern : SOCIAL_PATTERNS) {
             if (pattern.matcher(host).matches()) {
                 return true;

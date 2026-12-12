@@ -50,10 +50,10 @@ jar {
     
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 
-    // Never ship credentials by accident. src/main/resources/secrets.json (gitignored) is only
-    // packed into the jar when you explicitly build an internal, pre-configured jar with:
-    //   ./gradlew jar -PbundleSecrets=true
-    if (!project.hasProperty('bundleSecrets') || project.property('bundleSecrets') != 'true') {
+    // A src/main/resources/secrets.json would ship real credentials inside the jar (anyone holding the jar
+    // can read them). It is therefore left OUT unless bundling is asked for explicitly, for an internal
+    // hand-out only:   ./gradlew jar -PbundleSecrets=true
+    if (!project.hasProperty('bundleSecrets')) {
         exclude 'secrets.json'
     }
     

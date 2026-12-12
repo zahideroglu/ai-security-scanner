@@ -83,7 +83,7 @@ public class MultiSessionTester {
             List<String> headers = reqInfo.getHeaders();
 
             for (String header : headers) {
-                String lower = header.toLowerCase();
+                String lower = header.toLowerCase(java.util.Locale.ROOT);
 
                 // Cookie header
                 if (lower.startsWith("cookie:")) {
@@ -278,7 +278,7 @@ public class MultiSessionTester {
 
         try {
             IRequestInfo reqInfo = helpers.analyzeRequest(baseRequest);
-            String url = reqInfo.getUrl().toString().toLowerCase();
+            String url = reqInfo.getUrl().toString().toLowerCase(java.util.Locale.ROOT);
 
             // Check if this is a privileged endpoint
             boolean isPrivilegedEndpoint = url.contains("/admin") ||
@@ -294,7 +294,7 @@ public class MultiSessionTester {
             // Find low-privilege sessions
             List<UserSession> lowPrivSessions = new ArrayList<>();
             for (UserSession session : sessions.values()) {
-                String role = session.roleName.toLowerCase();
+                String role = session.roleName.toLowerCase(java.util.Locale.ROOT);
                 if (role.contains("user") || role.contains("guest") ||
                     role.contains("basic") || role.contains("member")) {
                     lowPrivSessions.add(session);
@@ -352,7 +352,7 @@ public class MultiSessionTester {
             // Get sessions with same privilege level
             Map<String, List<UserSession>> sessionsByRole = new HashMap<>();
             for (UserSession session : sessions.values()) {
-                String role = session.roleName.toLowerCase();
+                String role = session.roleName.toLowerCase(java.util.Locale.ROOT);
                 if (!sessionsByRole.containsKey(role)) {
                     sessionsByRole.put(role, new ArrayList<>());
                 }
@@ -479,7 +479,7 @@ public class MultiSessionTester {
                 }
 
                 if (inHeaders) {
-                    String lower = line.toLowerCase();
+                    String lower = line.toLowerCase(java.util.Locale.ROOT);
 
                     // Skip existing auth headers
                     if (lower.startsWith("cookie:") ||
@@ -592,7 +592,7 @@ public class MultiSessionTester {
             StringBuilder modified = new StringBuilder();
 
             for (String line : lines) {
-                String lower = line.toLowerCase();
+                String lower = line.toLowerCase(java.util.Locale.ROOT);
 
                 // Skip auth headers
                 if (lower.startsWith("cookie:") ||
@@ -635,7 +635,7 @@ public class MultiSessionTester {
             // Extract IDs from parameters
             List<IParameter> params = reqInfo.getParameters();
             for (IParameter param : params) {
-                String name = param.getName().toLowerCase();
+                String name = param.getName().toLowerCase(java.util.Locale.ROOT);
                 if (name.contains("id") || name.contains("user") || name.contains("account")) {
                     ids.add(param.getValue());
                 }

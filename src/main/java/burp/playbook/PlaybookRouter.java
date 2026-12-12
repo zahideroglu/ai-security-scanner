@@ -155,7 +155,7 @@ public class PlaybookRouter {
         Signals s = new Signals();
         try {
             String method = ri.getMethod();
-            String path = ri.getUrl().getPath() == null ? "" : ri.getUrl().getPath().toLowerCase();
+            String path = ri.getUrl().getPath() == null ? "" : ri.getUrl().getPath().toLowerCase(java.util.Locale.ROOT);
 
             s.hasAuth = header(ri, "authorization") != null || header(ri, "cookie") != null
                     || header(ri, "x-auth-token") != null || header(ri, "x-api-key") != null;
@@ -182,9 +182,9 @@ public class PlaybookRouter {
     }
 
     private String header(IRequestInfo ri, String name) {
-        String n = name.toLowerCase() + ":";
+        String n = name.toLowerCase(java.util.Locale.ROOT) + ":";
         for (String h : ri.getHeaders()) {
-            if (h.toLowerCase().startsWith(n)) {
+            if (h.toLowerCase(java.util.Locale.ROOT).startsWith(n)) {
                 int c = h.indexOf(':');
                 return c >= 0 ? h.substring(c + 1).trim() : "";
             }

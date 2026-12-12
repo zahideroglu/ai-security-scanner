@@ -69,11 +69,22 @@ public class AuthMatrixEngine {
 
         // Filter endpoints by method safety.
         final List<IHttpRequestResponse> targets = new ArrayList<>();
+        int skippedSessionEnding = 0;
         for (IHttpRequestResponse e : endpoints) {
             try {
-                if (includeMutating || isSafeMethod(helpers.analyzeRequest(e).getMethod())) targets.add(e);
+                burp.IRequestInfo eri = helpers.analyzeRequest(e);
+                // Never replay a logout: one "GET /logout" in history, replayed once per role, killed every
+                // fresh session — for this matrix and for the access-control campaign sharing those sessions.
+                if (oracle.isSessionEndingPath(eri.getUrl().getPath())) { skippedSessionEnding++; continue; }
+                // Same method rule as the other replay engines: safe reads always; POST/PUT/PATCH only with
+                // the test-environment consent; a DELETE is never replayed under another role.
+                if (burp.scan.MethodPolicy.crossOwnerReplayAllowed(eri.getMethod(), includeMutating)) targets.add(e);
             } catch (Exception ignore) {
             }
+        }
+        if (skippedSessionEnding > 0 && listener != null) {
+            listener.onStageProgress(DetectionStage.EXECUTE,
+                    skippedSessionEnding + " oturum-sonlandıran uç (logout vb.) matristen çıkarıldı.");
         }
 
         // Faz 2 / #7: keep each authed role fresh before testing. A dead session returns 401/login for
@@ -97,7 +108,7 @@ public class AuthMatrixEngine {
         try {
             List<Future<AuthMatrix.Row>> futures = new ArrayList<>();
             for (IHttpRequestResponse ep : targets) {
-                futures.add(pool.submit(() -> buildRow(ep, ordered)));
+                futures.add(pool.submit(() -> buildRow(ep, ordered, listener)));
             }
             int done = 0;
             for (Future<AuthMatrix.Row> f : futures) {
@@ -129,10 +140,15 @@ public class AuthMatrixEngine {
 
     /** True once the user hit the run's Stop button (same pattern the site/agentic engines use). */
     private static boolean isAborted(StageListener l) {
-        return (l instanceof burp.DetectionRunView) && ((burp.DetectionRunView) l).isAborted();
+        return burp.engine.RunControl.stopped(l);
     }
 
-    private AuthMatrix.Row buildRow(IHttpRequestResponse ep, List<UserSession> roles) {
+    /**
+     * One endpoint replayed under every role. Returns null when the run was stopped part-way: a row with
+     * missing cells must not reach the oracle, which would read the gaps as a difference between roles.
+     */
+    private AuthMatrix.Row buildRow(IHttpRequestResponse ep, List<UserSession> roles, StageListener listener) {
+        if (isAborted(listener)) return null; // queued behind Stop: send nothing
         IRequestInfo ri = helpers.analyzeRequest(ep);
         String method = ri.getMethod();
         String url = ri.getUrl().toString();
@@ -146,7 +162,10 @@ public class AuthMatrixEngine {
                 row.byRole.put(r.roleName, new AuthMatrix.Cell());
                 continue;
             }
+            // Stop takes effect between requests, not only between endpoints.
+            if (isAborted(listener)) return null;
             rateLimiter.acquire();
+            if (isAborted(listener)) return null; // stopped while waiting for a slot
             AuthMatrix.Cell cell;
             long t0 = System.nanoTime();
             int st = 0;

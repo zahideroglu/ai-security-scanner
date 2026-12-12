@@ -34,7 +34,7 @@ public final class FindingHtmlRenderer {
 
     /** Severity → CSS color (badge / accent). */
     public static String getSeverityHtmlColor(String severity) {
-        switch (severity.toLowerCase()) {
+        switch (severity.toLowerCase(java.util.Locale.ROOT)) {
             case "critical": return "#b71c1c";
             case "high": return "#d32f2f";
             case "medium": return "#ff9800";
@@ -46,7 +46,7 @@ public final class FindingHtmlRenderer {
     /** Severity in plain words instead of EN codes ("Medium" -> "Orta"/"Medium"). */
     public static String severityFriendly(String severity) {
         if (severity == null) return I18n.t("findings.sev.info");
-        switch (severity.toLowerCase()) {
+        switch (severity.toLowerCase(java.util.Locale.ROOT)) {
             case "critical": return I18n.t("findings.sev.critical");
             case "high":     return I18n.t("findings.sev.high");
             case "medium":   return I18n.t("findings.sev.medium");
@@ -58,7 +58,7 @@ public final class FindingHtmlRenderer {
     /** Priority code annotated with its meaning ("P2" -> "P2 (orta)"/"P2 (medium)"). */
     public static String priorityFriendly(String priority) {
         if (priority == null) return "—";
-        switch (priority.toUpperCase()) {
+        switch (priority.toUpperCase(java.util.Locale.ROOT)) {
             case "P1": return "P1 (" + I18n.t("findings.prio.high") + ")";
             case "P2": return "P2 (" + I18n.t("findings.prio.medium") + ")";
             case "P3": return "P3 (" + I18n.t("findings.prio.low") + ")";
@@ -139,12 +139,13 @@ public final class FindingHtmlRenderer {
 
         if (includeSummary) h.append(metricsCardHtml(f));
 
-        // Needs-review banner: first gate liked it, the independent second pass could not reproduce it.
+        // Needs-review banner: a lead that could not be proven (unproven distinct accounts, a missing control,
+        // a result that did not reproduce …). The specific reason is in the finding's notes below.
         if (f.isNeedsReview()) {
             h.append("<div style='margin:0 0 10px 0; padding:8px 12px; border-radius:6px; "
                     + "background-color:#fff4d6; border:1px solid #e0a106; color:#7a5600;'>"
                     + "<b>⚠ " + I18n.t("findings.badge.needsReview") + "</b> &nbsp; "
-                    + escapeHtml(I18n.t("indep.needsReview")) + "</div>");
+                    + escapeHtml(I18n.t("findings.needsReview.banner")) + "</div>");
         }
 
         String url = f.getAffectedUrl();

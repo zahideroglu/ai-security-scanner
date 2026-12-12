@@ -27,7 +27,7 @@ public class ContentDiscoveryModule implements ScanModule {
 
     // High-signal secret/config/management paths only. The low-signal CMS/swagger login probes
     // (/umbraco*, /administrator, /admin/login, /swagger*, /api/swagger.json, /wp-login.php,
-    // /.well-known/security.txt) were dropped: they are redundant with ForcedBrowser's wordlist and
+    // /.well-known/security.txt) were dropped: they are redundant with
     // Burp's native content discovery, and yielded mostly Low/Info noise. Umbraco plugin disclosure is
     // still detected from the page source (Signals.appPluginRefs), independent of probing /umbraco.
     private static final String[] PATHS = {
@@ -37,7 +37,9 @@ public class ContentDiscoveryModule implements ScanModule {
 
     public String id() { return "contentdisco"; }
     public String displayName() { return "Content & Component Discovery"; }
-    public boolean isEnabled(Settings s) { return s.isModuleMisconfigEnabled(); }
+    /** Directory/path discovery is content discovery: it runs only when the user enabled it
+     *  ({@code contentDiscoveryEnabled}, default OFF), on top of the misconfiguration layer switch. */
+    public boolean isEnabled(Settings s) { return s.isModuleMisconfigEnabled() && s.isContentDiscoveryEnabled(); }
 
     public boolean appliesTo(Baseline b) {
         return b.statusCode > 0 && b.helpers != null && (b.singleRequestScan || isRoot(b.path));
@@ -98,7 +100,7 @@ public class ContentDiscoveryModule implements ScanModule {
     }
 
     private boolean isSensitive(String path) {
-        String p = path.toLowerCase();
+        String p = path.toLowerCase(java.util.Locale.ROOT);
         return p.contains(".git") || p.contains(".env") || p.contains("admin") || p.contains("phpmyadmin")
                 || p.contains("actuator") || p.contains("server-status");
     }

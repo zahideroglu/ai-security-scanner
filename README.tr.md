@@ -25,17 +25,28 @@ Araç, Burp'ün kendi tarayıcısının **iyi yapamadığı** alana odaklanır: 
 
 ---
 
+## 🧪 Durum ve sınırlar
+
+Bu, ölçülmüş bir ürün değil, çalışan bir araştırma aracıdır.
+
+- **Doğrulanan:** JDK 8 ile derlenir; birim testleri (`./gradlew test`, JDK 12) saf karar mantığını kapsar (hangi HTTP metodunun gönderilebileceği, WAF devre-kesicisi, erişim-kontrol kapısı, oturum/giriş sayfası tespiti, Türkçe yerel ayar dahil sınıflandırma, "farklı hesap" kanıtı, kimlik bilgisi redaksiyonu).
+- **Doğrulanmayan:** **Tespit kalitesi ölçülmedi.** [`docs/benchmark.md`](docs/benchmark.md) bir puan kartı tanımlar ama koşu geçmişi boştur; precision/recall rakamı yoktur. Her bulguyu doğrulanması gereken bir ipucu olarak ele alın. Kasım 2026 denetim düzeltmeleri birim testlidir, canlı bir hedefe karşı Burp içinde henüz denenmemiştir.
+- **Bilinen sınırlar:** tek-kimlik IDOR yalnız sayısal id değiştirir ve adayı ancak AI onayından sonra raporlar; çapraz-sahip BOLA bir bulguyu ancak iki kimliğin farklı hesap olduğu kanıtlanınca kesinleştirir (pratikte en az iki hesabın login profili gerekir); POST ile okuma yapan API'ler yalnız test-ortamı onayıyla test edilir; çıplak 403 ile engelleyen bir WAF devre-kesici tarafından fark edilmez; ajan istemleri henüz redakte edilmiyor. Enterprise Gateway sağlayıcısı şu haliyle kullanılabilir değildir. Ayrıntı: [README.md](README.md#-status-and-limitations).
+
+---
+
 ## ✨ Öne Çıkanlar
 
-- 🔓 **Sahiplik-farkında IDOR/BOLA** (`OwnershipOracle`) — public-kaynak + kendi-verisi ayırt ediciler en büyük iki IDOR yanlış-pozitifini yok eder; yalnızca *kanıtlanmış çapraz-sahip sızıntısı* raporlanır. İç içe / dizi JSON id'lerini (`{"account":{"id":…}}`, `[{"orderId":…}]`) ve **write-IDOR**'u (idempotent PUT/PATCH + durum oracle'ı) da kapsar.
-- 🔐 **Yetki Matrisi** — proxy geçmişinden rolleri otomatik keşfeder, rol × endpoint matrisi kurar ve üç `AccessOracle` kuralıyla BOLA/IDOR/yetki-yükseltme avlar. CSV/HTML dışa aktarım.
-- 🎯 **Senaryo-tabanlı (ground-truth) BOLA/IDOR** — geçmişten **kanıtlanabilir bir sahiplik haritası** (`AccessModel`) kurup çapraz-sahip senaryolarını hem deterministik (`ScenarioAccessTester`) hem ajan-tabanlı (`AgentPentestEngine`) sürer. Sıfıra yakın yanlış-pozitif.
-- 🧠 **AI Hakemliği** — her deterministik bulgu ve her matris ihlali rapordan önce AI tarafından değerlendirilir; çürütülenler FP-işaretlenir (silinmez). AI erişilemezse "fail-open" — tarama durmaz.
-- 🚦 **WAF/FW farkında ("min istek, maks bulgu")** — tek global `SharedRateLimiter` tüm istekleri dakika-tavanı + jitter ile hunileştirir; host-başına reaktif WAF devre-kesici. Engellenmeyi tetikleyen istek yağmuru yerine daha az, daha akıllı istek.
+- 🔓 **Sahiplik-farkında IDOR/BOLA** (`OwnershipOracle`) — public-kaynak + kendi-verisi ayırt ediciler en büyük iki IDOR yanlış-pozitifini eler; bir aday yalnızca yanıtta başka bir sahibin kimlik verisi varsa ve AI onaylarsa raporlanır. İç içe / dizi JSON id'lerini (`{"account":{"id":…}}`, `[{"orderId":…}]`) ve onaya bağlı **write-IDOR**'u (PUT/PATCH + durum oracle'ı) da kapsar. DELETE hiçbir zaman tekrar oynatılmaz.
+- 🔐 **Yetki Matrisi** — proxy geçmişinden oturumları otomatik keşfeder, rol × endpoint matrisi kurar (hücreler: GRANTED / DENIED / ERROR) ve üç kuralla aday ihlal çıkarır: anonim korumalı yola erişiyor · düşük rol ayrıcalıklı yola erişiyor · iki kimlik kişisel veri içeren aynı nesneyi alıyor (incele-gerekli). CSV/HTML dışa aktarım.
+- 🎯 **Senaryo-tabanlı BOLA/IDOR** — geçmişten bir nesne haritası (`AccessModel`: hangi kimlik hangi nesneye 200 ile erişti) kurup her nesneyi diğer kimliklerle tekrar oynatır (`ScenarioAccessTester`), ajan da aynı model üzerinde çalışır. Sonuç yalnızca iki kimliğin **farklı hesap olduğu kanıtlanırsa** kesinleşir; aksi halde tek bir "incele" ipucu olarak sunulur.
+- 🧠 **AI Hakemliği** — çıkarımsal adaylar rapordan önce AI tarafından değerlendirilir; çürütülenler Bulgular sekmesinden ve Burp Issues'tan gizlenir (yanlış-pozitif olarak saklanır). AI erişilemezse tarama sürer ama doğrulanmamış yüksek-önem iddiası düşürülür (fail-closed).
+- 🚦 **WAF/FW farkında ("min istek, maks bulgu")** — tek global `SharedRateLimiter` istekleri dakika-tavanı + jitter ile hunileştirir; host-başına reaktif WAF devre-kesici (yanıtsızlık, takılma, 429/503 veya WAF blok sayfası; düz bir 403 sinyal sayılmaz).
 - 🔑 **Gelişmiş login profilleri** — proxy geçmişinden yakala; karmaşık JSON login'lerde hangi gövde alanının `{user}`/`{pass}` olduğunu seçtiren eşleyiciler; gövde-taşımalı oturum otomatik yapılandırması; her tarama için **taze oturum** üretimi.
 - 🤖 **Bulut veya yerel AI** — OpenAI-uyumlu uç nokta veya yerel model; preset'ler, model otomatik-keşfi, bağlantı testi.
 - 🛰️ **Ambient Copilot** — proxy trafiğini pasif izler, endpoint'leri **LLM'siz** skorlar, canlı **Fırsatlar** akışı sunar; otonom arka-plan avcısı bütçeli çalışır.
-- 🌍 **İki dilli arayüz (TR/EN)** ve 📦 **sıfır-konfig sır yönetimi** (env → `~/.appsechunter/secrets.json`).
+- 🌍 **İki dilli arayüz (TR/EN)** ve 📦 **sır yönetimi** (env → `~/.appsechunter/secrets.json`; sırlar jar'a yalnızca `-PbundleSecrets=true` ile girer).
+- 🧾 **Kanıt çıktısı** — IDOR/BOLA bulgularında yeniden-üretim paketi (Repeater / curl / HAR), CVSS vektörü + OWASP API/WSTG etiketi, SARIF 2.1.0 dışa aktarım; aracın kendi isteklerinde tanımlayıcı başlık (`X-AppSecHunter-Scan`).
 
 ---
 
@@ -43,15 +54,15 @@ Araç, Burp'ün kendi tarayıcısının **iyi yapamadığı** alana odaklanır: 
 
 | Yaklaşım | Hız | Ne zaman |
 |---|---|---|
-| **Hızlı Aktif Tarama** (deterministik) | ~5–8 sn/endpoint | Modüller prob gönderir, deterministik sinyalle yargılar; AI her adayı rapordan önce değerlendirir |
+| **Hızlı Aktif Tarama** (deterministik, opt-in) | hız sınırına bağlı | Modüller prob gönderir, deterministik sinyalle yargılar; AI çıkarımsal adayları rapordan önce değerlendirir |
 | **Yetki Matrisi** | saniye–dakika | Rolleri otomatik keşfeder, her rol × endpoint kombinasyonunu test eder |
-| **Senaryo BOLA/IDOR** | dakika (bütçeli) | Geçmişten sahiplik haritası; ground-truth nesnelerle çapraz-sahip erişimi kanıtlar |
+| **Senaryo BOLA/IDOR** | dakika (en çok 80 tekrar) | Geçmişten nesne haritası; her nesneyi diğer kimliklerle oynatır, farklı-hesap kanıtı varsa kesinleştirir |
 | **Ajan-tabanlı BOLA** | uyarlanır, bütçeli | AI, sahiplik haritasıyla çok-adımlı çapraz-sahip senaryolarını sürer |
 | **Ambient Copilot** (pasif) | anlık, LLM'siz | Trafiği izler, skorlar, siz çalışırken Fırsatlar sunar |
 
 > **SQLi ve XSS bilinçli olarak KAPSANMAZ** — Burp bunları iyi yapıyor; AppSecHunter erişim-kontrol boşluğuna yoğunlaşır.
 
-Kapsadığı OWASP modülleri (deterministik, opt-in katman): IDOR (A01), Access Control (A01), Misconfiguration (A05), Mass Assignment (A08), SSRF/Open Redirect (A10), CAPTCHA bypass, Brute Force (A07), File Upload (A04/A05). Her bulgu, kanıt üreten **B-serisi probları** (B01 hata zorlama, B02 HTTP metodu, B03 transport, B04 içerik keşfi, B05 param tahmini, B06 rate-limit tespiti) ile desteklenir.
+Deterministik modüller (opt-in katman): IDOR (A01, yalnız sayısal id), Access Control (A01), Misconfiguration (A05), SSRF/Open Redirect (A10), CAPTCHA bypass, Brute Force (A07), File Upload (A04/A05) ve bağımsız B-serisi modülleri (B01 hata zorlama, B02 TRACE/OPTIONS, B03 transport, B04 içerik keşfi, B05 param tahmini, B06 brute force).
 
 ---
 
@@ -82,9 +93,9 @@ export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Hom
    - **Enterprise Gateway** *(gelişmiş)*: OAuth token-exchange (ör. Keycloak) → iç LLM gateway'iniz. Gateway URL ve token URL panelden ya da `secrets.json`'dan girilir.
 2. Hedefi Burp proxy'si üzerinden **gezin** (site haritası/geçmişi ambient triyajı ve rol keşfini besler).
 3. Bir isteğe **sağ tık → AppSecHunter →**:
-   - **Hepsini Tara — Tam Otomatik** *(önerilen)* — tek onay, sonra kampanya arka planda: playbook avı, AI site avı, oto yetki-matrisi, AI yüzey keşfi, ground-truth BOLA, ajan-tabanlı BOLA.
+   - **Hepsini Tara — Tam Otomatik** *(önerilen)* — tek onay, sonra kampanya arka planda: oto yetki-matrisi ve AI-çatı parmak izi her zaman; AI yapılandırılmışsa AI site avı ve tek bir birleşik erişim-kontrol koşusu (tek-kimlik IDOR, çapraz-sahip BOLA, zincir BOLA, ajan geçişi).
    - **Tara — Sadece bu istek (hızlı)** — seçili istek için hızlı deterministik tarama + AI playbook.
-   - **Add Session (rol ekle — opsiyonel)**.
+   - **Add Session (rol ekle — opsiyonel)** · **Login isteği olarak kaydet**.
 4. İlerlemeyi **Detection**'da izle; bulgular **Findings** ve Burp **Issues**'ta; rol × endpoint ızgarası **Yetki Matrisi**'nde; Fırsatlar/asistan **Copilot**'ta.
 
 ---
@@ -93,13 +104,14 @@ export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Hom
 
 - **AI Sağlayıcı:** Hosted API (`hosted`) · Local LLM (`local`) · Enterprise Gateway (`gateway`).
 - **Detection Engine:** hızlı model, max token, rate-limit (`maxRequestsPerMinute` vars. 100, `maxRequestsPerSecond` vars. 3, paralel prob 2, ajan eşzamanlılık 2), max endpoint (vars. 40). **Varsayılan AI-odaklı**: deterministik modül yağmuru ve dizin brute-force KAPALI; erişim-kontrol katmanı her zaman çalışır.
-- **Yetki Matrisi:** otomatik rol-keşfi, AccessOracle kuralları (V1/V2/V3), mutasyon-metodu onayı, OpenAPI spec yolu.
+- **Yetki Matrisi:** ayrı bir ayar bölümü yoktur; roller otomatik keşfedilir, login profilleri **Yetki Matrisi** sekmesinden yönetilir, durum-değiştiren tekrarlar tarama başına test-ortamı onayına bağlıdır.
 
 ---
 
 ## 🔐 Güvenlik ve Gizlilik
-- **Yerel modelle** hiçbir tarama verisi makinenizden çıkmaz.
-- Sonuçlar yerelde (SQLite) saklanır; API anahtarları Burp tercihlerinde tutulur.
+- **Yerel modelle** AI çağrıları yalnızca yapılandırdığınız yerel uç noktaya gider.
+- Hosted sağlayıcıda istemler hedefin istek/yanıt parçalarını içerir; Copilot, PoC ve iş-akışı istemlerinden kimlik bilgileri ayıklanır, ajanın kendi istemleri **henüz ayıklanmıyor**.
+- Sonuçlar yerelde (SQLite) saklanır; API anahtarları ve login profilleri Burp tercihlerinde düz metin tutulur.
 - Aktif taramayı yalnızca **yetkili hedeflerde** çalıştırın.
 
 ---

@@ -70,7 +70,7 @@ public class SsrfRedirectModule implements ScanModule {
             String type = r.probe.attackType;
 
             if ("Open Redirect".equals(type)) {
-                String hdrs = r.responseHeaders == null ? "" : r.responseHeaders.toLowerCase();
+                String hdrs = r.responseHeaders == null ? "" : r.responseHeaders.toLowerCase(java.util.Locale.ROOT);
                 if (r.statusCode >= 300 && r.statusCode < 400 && hdrs.contains("location:")
                         && hdrs.contains("evil.example")) {
                     Finding f = new Finding("Open Redirect", "Medium", 0.85,
@@ -82,8 +82,8 @@ public class SsrfRedirectModule implements ScanModule {
                     findings.add(f);
                 }
             } else if ("SSRF".equals(type)) {
-                String body = r.bodySnippet == null ? "" : r.bodySnippet.toLowerCase();
-                String payloadLower = r.probe.payload == null ? "" : r.probe.payload.toLowerCase();
+                String body = r.bodySnippet == null ? "" : r.bodySnippet.toLowerCase(java.util.Locale.ROOT);
+                String payloadLower = r.probe.payload == null ? "" : r.probe.payload.toLowerCase(java.util.Locale.ROOT);
                 // FP guard: if the page merely REFLECTS our payload URL (e.g. a login page echoing
                 // ?redirect=http://169.254.169.254/latest/meta-data/), its body contains "meta-data"
                 // but no real metadata was fetched. Drop tokens that occur in the payload itself, and
@@ -112,7 +112,7 @@ public class SsrfRedirectModule implements ScanModule {
     private boolean isUrlParam(IParameter p) {
         byte t = p.getType();
         if (t != IParameter.PARAM_URL && t != IParameter.PARAM_BODY && t != IParameter.PARAM_JSON) return false;
-        String n = p.getName().toLowerCase();
+        String n = p.getName().toLowerCase(java.util.Locale.ROOT);
         if (URL_NAMES.contains(n)) return true;
         String v = p.getValue();
         return v != null && (v.startsWith("http://") || v.startsWith("https://") || v.startsWith("//"));

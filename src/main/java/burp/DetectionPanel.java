@@ -156,10 +156,10 @@ public class DetectionPanel extends JPanel {
     }
 
     /** Begin a single-target run (creates a sub-tab, resets it). */
-    public DetectionRunView beginSingle(String url, boolean guided) {
-        String pfx = Glyphs.emojiOk() ? (guided ? "▸ " : "▶ ") : "";
+    public DetectionRunView beginSingle(String url) {
+        String pfx = Glyphs.emojiOk() ? "▶ " : "";
         DetectionRunView v = newRun(pfx + shortLabel(url));
-        v.startRun(url, guided);
+        v.startRun(url);
         return v;
     }
 

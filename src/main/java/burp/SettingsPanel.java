@@ -590,13 +590,18 @@ public class SettingsPanel extends JPanel {
             }
         }
 
-        // Update model selection based on provider
-        if ("gateway".equals(selectedProvider)) {
-            String gwModel = SecretsProvider.gatewayModel();
-            if (!gwModel.isEmpty()) modelComboBox.setSelectedItem(gwModel);
-        } else if ("hosted".equals(selectedProvider)) {
-            Object current = modelComboBox.getSelectedItem();
-            if (current == null || current.toString().trim().isEmpty()) {
+        // Suggest the provider's default model ONLY when none is chosen yet, or the current one is merely the
+        // other provider's placeholder. A model the user saved must never be overwritten by opening Settings
+        // (this ran on every load and silently switched the saved model on the next Save).
+        Object curSel = modelComboBox.getSelectedItem();
+        String curModel = curSel == null ? "" : curSel.toString().trim();
+        String gwModel = SecretsProvider.gatewayModel();
+        boolean placeholder = curModel.isEmpty() || "gpt-4o-mini".equals(curModel)
+                || (!gwModel.isEmpty() && gwModel.equals(curModel));
+        if (placeholder) {
+            if ("gateway".equals(selectedProvider)) {
+                if (!gwModel.isEmpty()) modelComboBox.setSelectedItem(gwModel);
+            } else if ("hosted".equals(selectedProvider)) {
                 modelComboBox.setSelectedItem("gpt-4o-mini");
             }
         }
@@ -1232,7 +1237,9 @@ public class SettingsPanel extends JPanel {
 
             // Auto-discover the provider's models once (silent, background) so the dropdown is pre-filled
             // without clicking ↻. Only when the API key is configured (avoids a failing call when blank).
-            if (!modelsAutoFetched) {
+            // Hosted provider ONLY: with the local or gateway provider selected, opening Settings must not
+            // contact the hosted endpoint at all, even if a hosted key is still saved.
+            if (!modelsAutoFetched && "hosted".equals(currentSettings.getApiProvider())) {
                 String key = currentSettings.getApiKey();
                 if (key != null && !key.trim().isEmpty()) {
                     modelsAutoFetched = true;
@@ -1429,7 +1436,7 @@ public class SettingsPanel extends JPanel {
     /** Security rank 1..10 for a model id (lower = more secure), or 0 if not in the ranking. */
     private static int securityRank(String id) {
         if (id == null) return 0;
-        String low = id.toLowerCase();
+        String low = id.toLowerCase(java.util.Locale.ROOT);
         for (int i = 0; i < MODEL_SECURITY_RANK.length; i++) {
             if (low.contains(MODEL_SECURITY_RANK[i])) return i + 1;
         }
@@ -1490,7 +1497,7 @@ public class SettingsPanel extends JPanel {
      */
     private static String cleanProbeError(String raw) {
         if (raw == null || raw.isEmpty() || "null".equals(raw)) return I18n.t("settings.probe.err.unknown");
-        String low = raw.toLowerCase();
+        String low = raw.toLowerCase(java.util.Locale.ROOT);
         if (low.contains("timed out") || low.contains("timeout"))
             return I18n.t("settings.probe.err.timeout");
         java.util.regex.Matcher cm = java.util.regex.Pattern.compile("\\b([45]\\d\\d)\\b").matcher(raw);
@@ -1906,25 +1913,29 @@ public class SettingsPanel extends JPanel {
      *  populate the dropdown. {@code silent} = no success/error popups (used for the automatic fetch on
      *  settings load). */
     private void refreshModels(boolean silent) {
+        // A THROWAWAY client for the catalog query. This used to repoint the SHARED client at the hosted
+        // endpoint + key — so with the local provider selected and a hosted key still saved, every later AI
+        // call (carrying scan data) went to the hosted endpoint. The shared client is now never touched here.
+        final String endpoint = apiEndpointField.getText().trim();
+        final String key = apiKeyField.getText().trim();
+        final int timeoutSec = (Integer) timeoutComboBox.getSelectedItem();
+        final boolean insecure = currentSettings != null && currentSettings.isAllowInsecureSsl();
+        final boolean gatewaySelected = "gateway".equals(apiProviderComboBox.getSelectedItem());
+        final String vendor = selectedHostedVendor();
         new Thread(() -> {
             try {
-                // Query with a temporary client built from the fields on screen, so the shared
-                // client (used by running scans) is not changed until the user presses Save.
+                // A throwaway client for the catalog query; the shared client (used by running scans)
+                // is not changed until the user presses Save.
                 org.json.JSONArray modelsArray;
-                if ("gateway".equals(apiProviderComboBox.getSelectedItem())) {
+                if (gatewaySelected) {
                     modelsArray = new org.json.JSONArray();
                     String gwModel = SecretsProvider.gatewayModel();
                     if (!gwModel.isEmpty()) modelsArray.put(new org.json.JSONObject().put("id", gwModel));
                 } else {
-                    AiApiClient listClient = new AiApiClient(
-                        apiEndpointField.getText().trim(),
-                        apiKeyField.getText().trim(),
-                        "",
-                        (Integer) timeoutComboBox.getSelectedItem(),
-                        currentSettings != null && currentSettings.isAllowInsecureSsl());
-                    listClient.applyPreset(ProviderPreset.hosted(selectedHostedVendor()), false);
+                    AiApiClient catalogClient = new AiApiClient(endpoint, key, "", timeoutSec, insecure);
+                    catalogClient.applyPreset(ProviderPreset.hosted(vendor), false);
                     stdout.println("[Settings] Fetching available models from API...");
-                    modelsArray = listClient.getModels();
+                    modelsArray = catalogClient.getModels();
                 }
 
                 SwingUtilities.invokeLater(() -> {
@@ -1951,13 +1962,20 @@ public class SettingsPanel extends JPanel {
                             }
                         }
 
-                        // Restore selection if still available
-                        if (currentSelection != null) {
+                        // Restore the previous selection. If the catalog does not list it (a custom or
+                        // newer model id), keep it anyway — never silently fall back to the first entry.
+                        if (currentSelection != null && !currentSelection.trim().isEmpty()) {
+                            boolean restored = false;
                             for (int i = 0; i < modelComboBox.getItemCount(); i++) {
                                 if (currentSelection.equals(modelComboBox.getItemAt(i))) {
                                     modelComboBox.setSelectedIndex(i);
+                                    restored = true;
                                     break;
                                 }
+                            }
+                            if (!restored) {
+                                modelComboBox.addItem(currentSelection);
+                                modelComboBox.setSelectedItem(currentSelection);
                             }
                         }
 
@@ -2063,10 +2081,18 @@ public class SettingsPanel extends JPanel {
         );
 
         if (result == JOptionPane.YES_OPTION) {
-            currentSettings = Settings.getDefaults();
+            // Reset IN PLACE: every running component holds a reference to this Settings object, so swapping
+            // in a new instance left them all on the old values. Login profiles are engagement data (they are
+            // managed in the Authorization Matrix tab, not here) and are kept — a reset used to erase them.
+            String keepProfiles = currentSettings.getLoginProfilesJson();
+            currentSettings.copyFrom(Settings.getDefaults());
+            currentSettings.setLoginProfilesJson(keepProfiles);
             settingsManager.saveSettings(currentSettings);
             loadSettings();
-            stdout.println("[Settings] Reset to defaults");
+            if (ambientApplyHook != null) {
+                try { ambientApplyHook.run(); } catch (Exception ignore) {}
+            }
+            stdout.println("[Settings] Reset to defaults (login profiles kept)");
         }
     }
 

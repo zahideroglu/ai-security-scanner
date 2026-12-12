@@ -96,7 +96,7 @@ public class SessionHarvester {
                 String cookie = null, authorization = null;
                 Map<String, String> extra = new LinkedHashMap<>();
                 for (String hdr : ri.getHeaders()) {
-                    String low = hdr.toLowerCase();
+                    String low = hdr.toLowerCase(java.util.Locale.ROOT);
                     if (low.startsWith("cookie:")) cookie = hdr.substring(7).trim();
                     else if (low.startsWith("authorization:")) authorization = hdr.substring(14).trim();
                     else if (low.startsWith("x-auth-token:")) extra.put("X-Auth-Token", hdr.substring(13).trim());
@@ -178,6 +178,12 @@ public class SessionHarvester {
      */
     public Validity checkValidity(DiscoveredRole dr, MultiSessionTester mtester) {
         try {
+            // A validity check must be free of side effects. When the only request seen for this identity is
+            // a write (POST/PUT/…), it is NOT replayed just to see whether the token still works — the
+            // session is reported UNKNOWN (kept, not dropped) instead.
+            if (!burp.scan.MethodPolicy.isSafeRead(helpers.analyzeRequest(dr.sample).getMethod())) {
+                return Validity.UNKNOWN;
+            }
             IHttpRequestResponse rr = mtester.replayAs(dr.sample, dr.session);
             byte[] resp = rr != null ? rr.getResponse() : null;
             if (resp == null) return Validity.UNKNOWN;                 // no response — target unreachable
@@ -220,7 +226,7 @@ public class SessionHarvester {
         for (String c : cookieHeader.split(";")) {
             int eq = c.indexOf('=');
             if (eq <= 0) continue;
-            String name = c.substring(0, eq).trim().toLowerCase();
+            String name = c.substring(0, eq).trim().toLowerCase(java.util.Locale.ROOT);
             String val = c.substring(eq + 1).trim();
             if (val.isEmpty() || isDeniedCookie(name)) continue;
             boolean hinted = false;
@@ -248,7 +254,7 @@ public class SessionHarvester {
             for (String c : cookieHeader.split(";")) {
                 int eq = c.indexOf('=');
                 if (eq <= 0) continue;
-                String name = c.substring(0, eq).trim().toLowerCase();
+                String name = c.substring(0, eq).trim().toLowerCase(java.util.Locale.ROOT);
                 if (isDeniedCookie(name)) continue;
                 String val = c.substring(eq + 1).trim();
                 if (looksJwt(val)) return val;

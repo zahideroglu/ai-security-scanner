@@ -67,8 +67,10 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
      */
     @Override
     public void registerExtenderCallbacks(IBurpExtenderCallbacks callbacks) {
-        // Save callbacks and helpers
-        this.callbacks = callbacks;
+        // Save callbacks and helpers. Every component of this extension is handed the WRAPPED callbacks,
+        // which tag exactly our own makeHttpRequest calls with the scan-marker header (see TaggingCallbacks).
+        this.callbacks = burp.scan.TaggingCallbacks.wrap(callbacks,
+                () -> settingsManager == null ? null : settingsManager.getSettings());
         this.helpers = callbacks.getHelpers();
 
         // Wire up AI usage tracking (loads persisted token totals)
@@ -116,6 +118,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
                     detectionPanel, stdout, stderr);
             if (assistantPanel != null) {
                 assistantPanel.setHunter(backgroundHunter); // kill switch + budget meter
+                assistantPanel.setIntrusiveConsent(this::confirmIntrusiveIfNeeded);
             }
             if (settingsPanel != null) {
                 settingsPanel.setAmbientApplyHook(this::applyAmbientToggles); // apply toggles on Save
@@ -359,7 +362,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
      * the background hunter / copilot, so it is NEVER recreated — only re-localized in place (active
      * runs survive). The other four tabs mix plain {@code I18n.t(...)} literals the relocalize walker
      * can't reach, so they are disposed (timers) and rebuilt fresh in the new language, re-wired
-     * exactly as in {@link #createUI()}. Findings reload from the DB; copilot/matrix views reset.
+     * exactly as in {@link #createUI()}. Findings are carried over to the new panel; copilot/matrix views reset.
      */
     private void applyLanguage() {
         SwingUtilities.invokeLater(() -> {
@@ -374,9 +377,11 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             final int selected = mainTabbedPane.getSelectedIndex();
 
             // Findings (tab 1) — dispose old timer, rebuild, re-register as the global sink.
-            if (globalFindingsPanel != null) globalFindingsPanel.cleanup();
+            FindingsPanel previousFindings = globalFindingsPanel;
+            if (previousFindings != null) previousFindings.cleanup();
             globalFindingsPanel = new FindingsPanel(callbacks, helpers, databaseManager);
             globalFindingsPanel.setAiClient(aiClient);
+            globalFindingsPanel.adoptFrom(previousFindings); // keep the engagement's findings on screen
             scanManager.setFindingsPanel(globalFindingsPanel);
             mainTabbedPane.setComponentAt(1, globalFindingsPanel);
 
@@ -391,6 +396,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             assistantPanel = new AssistantPanel(callbacks, aiClient, scanManager, databaseManager,
                     targetModel, opportunityQueue, detectionPanel, settingsManager, stdout, stderr);
             if (backgroundHunter != null) assistantPanel.setHunter(backgroundHunter);
+            assistantPanel.setIntrusiveConsent(this::confirmIntrusiveIfNeeded);
             mainTabbedPane.setComponentAt(3, assistantPanel);
 
             // Settings (tab 4) — rebuild, re-wire its apply hooks.
@@ -435,14 +441,6 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
     @Override
     public void processHttpMessage(int toolFlag, boolean messageIsRequest,
                                    IHttpRequestResponse messageInfo) {
-        // Tag our own outgoing scan traffic so the target's defenders can distinguish authorized
-        // AppSecHunter requests from a real attack (responsible-testing hygiene). Only extender
-        // traffic is tagged; AI-provider calls use a separate client and are never touched.
-        if (messageIsRequest && toolFlag == IBurpExtenderCallbacks.TOOL_EXTENDER) {
-            burp.scan.ScanMarker.tag(messageInfo, settingsManager.getSettings(), helpers);
-            return;
-        }
-
         // Only process Proxy responses
         if (messageIsRequest || toolFlag != IBurpExtenderCallbacks.TOOL_PROXY) {
             return;
@@ -572,6 +570,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
      * Few foreground clicks, lots of background work.
      */
     private void startFullScan(IHttpRequestResponse message) {
+        if (!confirmSeedScope(message)) return;
         if (!confirmIntrusiveIfNeeded()) {
             stdout.println("[*] Tara iptal (agresif test onayı reddedildi)");
             return;
@@ -583,11 +582,11 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             // Deterministic module scan is opt-in (default OFF — it is the WAF-tripping probe barrage);
             // default scan is AI-only.
             if (settingsManager.getSettings().isHeuristicScanEnabled()) {
-                DetectionRunView view = detectionPanel.beginSingle(url, false);
+                DetectionRunView view = detectionPanel.beginSingle(url);
                 scanManager.runActiveScan(message, view);          // deterministic (background)
             }
             if (aiOn) {
-                DetectionRunView aiView = detectionPanel.beginSingle(url + "  ·  AI", false);
+                DetectionRunView aiView = detectionPanel.beginSingle(url + "  ·  AI");
                 scanManager.runPlaybookHunt(message, aiView);      // AI pentester (background)
             }
         });
@@ -597,6 +596,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
 
     /** Deterministic whole-site + proxy-history scan for the seed request's host (shows as a run). */
     private void startSiteScan(IHttpRequestResponse message) {
+        if (!confirmSeedScope(message)) return;
         if (!confirmIntrusiveIfNeeded()) {
             stdout.println("[*] Site taraması iptal (agresif test onayı reddedildi)");
             return;
@@ -693,10 +693,10 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
      * gets its own live Detection sub-tab. Few foreground clicks, lots of background work.
      */
     /** Launch a single-target run wired so its tab's ↻ re-fires the same scan into a fresh tab. */
-    private void rerunnableSingle(String title, boolean guided, IHttpRequestResponse seed,
+    private void rerunnableSingle(String title, IHttpRequestResponse seed,
                                   java.util.function.BiConsumer<IHttpRequestResponse, DetectionRunView> scan) {
-        DetectionRunView v = detectionPanel.beginSingle(title, guided);
-        v.setRerunAction(() -> rerunnableSingle(title, guided, seed, scan));
+        DetectionRunView v = detectionPanel.beginSingle(title);
+        v.setRerunAction(() -> rerunnableSingle(title, seed, scan));
         scan.accept(seed, v);
     }
 
@@ -709,18 +709,29 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
     }
 
     private void startEverything(IHttpRequestResponse seed) {
+        if (!confirmSeedScope(seed)) return;
         final boolean aiOn = isAiConfigured();
-        int r = JOptionPane.showConfirmDialog(mainTabbedPane,
-                I18n.t("dialog.everything.intro") + "\n"
-                        + I18n.t("dialog.everything.line.thisreq")
-                            + (aiOn ? I18n.t("dialog.everything.line.thisreq.ai") : "") + ")\n"
-                        + I18n.t("dialog.everything.line.site") + "\n"
-                        + I18n.t("dialog.everything.line.authmatrix") + "\n"
-                        + (aiOn ? I18n.t("dialog.everything.line.ai") : "")
-                        + "\n" + I18n.t("dialog.everything.warning") + "\n\n" + I18n.t("dialog.common.proceed"),
+        final boolean heuristicOn = settingsManager.getSettings().isHeuristicScanEnabled();
+        // The confirmation lists exactly what this click will run under the current settings — it used to
+        // list a fixed set, including runs that would not happen and leaving out one that would.
+        StringBuilder plan = new StringBuilder(I18n.t("dialog.everything.intro")).append("\n");
+        if (heuristicOn) plan.append(I18n.t("dialog.everything.line.det")).append("\n");
+        else if (aiOn) plan.append(I18n.t("dialog.everything.line.sitehunt")).append("\n");
+        plan.append(I18n.t("dialog.everything.line.authmatrix")).append("\n");
+        plan.append(I18n.t("dialog.everything.line.aifw")).append("\n");
+        plan.append(I18n.t(aiOn ? "dialog.everything.line.access" : "dialog.everything.line.noai")).append("\n");
+        plan.append("\n").append(I18n.t("dialog.everything.warning"))
+            .append("\n\n").append(I18n.t("dialog.common.proceed"));
+        int r = JOptionPane.showConfirmDialog(mainTabbedPane, plan.toString(),
                 I18n.t("dialog.everything.title"), JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
         if (r != JOptionPane.YES_OPTION) {
             stdout.println("[*] Tam otomatik tarama iptal edildi.");
+            return;
+        }
+        // With the heuristic layer on, this campaign runs the deterministic engine, whose intrusive tests
+        // (brute force, file upload, active SSRF) need the same per-scan confirmation as every other entry.
+        if (heuristicOn && !confirmIntrusiveIfNeeded()) {
+            stdout.println("[*] Tam otomatik tarama iptal (agresif test onayı reddedildi)");
             return;
         }
 
@@ -744,7 +755,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             // This exact request — deterministic engine (opt-in). The seed's AI pentester is NOT launched
             // separately here: the whole-site hunt below already covers the seed endpoint (it was a
             // redundant concurrent run). The seed-only AI pentester stays on the "Sadece bu istek" menu.
-            if (heuristic) rerunnableSingle(url, false, seed, (s, v) -> scanManager.runActiveScan(s, v));
+            if (heuristic) rerunnableSingle(url, seed, (s, v) -> scanManager.runActiveScan(s, v));
 
             // Whole site + proxy history: deterministic (opt-in) OR agentic AI site hunt (default)
             if (heuristic) rerunnableSite(host + " (site+history)", seed, (s, v) -> scanManager.runSiteScan(s, v));
@@ -809,6 +820,9 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
      */
     private void applyAmbientToggles() {
         Settings s = settingsManager.getSettings();
+        // Rate limits apply to the RUNNING limiter at once (they used to take effect only after a reload,
+        // so lowering "max requests/min" mid-engagement did nothing).
+        if (scanManager != null) scanManager.applyRateSettings(s);
         if (passiveTriage != null) {
             passiveTriage.setMinScore(s.getAmbientMinScore());
         }
@@ -835,6 +849,29 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
     }
 
     /**
+     * A campaign runs against the seed request's whole host. With "use Burp scope" on, launching one from a
+     * request that is NOT in Burp's target scope needs an explicit yes — so a stray right-click on a
+     * third-party request (SSO, analytics, a partner API) cannot start active testing against it.
+     * Returns true to proceed.
+     */
+    private boolean confirmSeedScope(IHttpRequestResponse seed) {
+        try {
+            Settings s = settingsManager.getSettings();
+            if (s == null || !s.isUseBurpScope()) return true;
+            java.net.URL u = helpers.analyzeRequest(seed).getUrl();
+            if (callbacks.isInScope(u)) return true;
+            int r = JOptionPane.showConfirmDialog(mainTabbedPane,
+                    I18n.t("dialog.scope.outOfScope", u.getHost()),
+                    I18n.t("dialog.scope.title"), JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (r != JOptionPane.YES_OPTION) stdout.println("[*] Tarama iptal (host Burp kapsamında değil): " + u.getHost());
+            return r == JOptionPane.YES_OPTION;
+        } catch (Exception e) {
+            stderr.println("[!] Kapsam kontrolü yapılamadı, tarama başlatılmadı: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
      * If any intrusive test is enabled, ask the user to confirm (per scan).
      * Returns true to proceed, false to cancel the scan.
      */
@@ -847,7 +884,6 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
         if (s.isBruteForceEnabled()) on.add(I18n.t("dialog.intrusive.test.bruteforce"));
         if (s.isFileUploadTestEnabled()) on.add(I18n.t("dialog.intrusive.test.fileupload"));
         if (s.isSsrfActiveEnabled()) on.add(I18n.t("dialog.intrusive.test.ssrf"));
-        if (s.isModuleMassAssignmentEnabled()) on.add(I18n.t("dialog.intrusive.test.massassignment"));
         int r = JOptionPane.showConfirmDialog(mainTabbedPane,
                 I18n.t("dialog.intrusive.message", String.join("\n  • ", on)),
                 I18n.t("dialog.intrusive.title"), JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
@@ -960,7 +996,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             List<String> headers = reqInfo.getHeaders();
 
             for (String header : headers) {
-                String lower = header.toLowerCase();
+                String lower = header.toLowerCase(java.util.Locale.ROOT);
 
                 if (lower.startsWith("cookie:")) {
                     String cookieValue = header.substring(7).trim();
@@ -1004,6 +1040,10 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             PrintWriter err = stderr != null ? stderr : new PrintWriter(System.err, true);
 
             out.println("[*] AppSecHunter is unloading...");
+
+            // Tell every running scan to stop at its next check. Unloading used to stop only the ambient
+            // hunter; campaign threads kept sending requests after the extension was gone.
+            burp.engine.RunControl.stopAll();
 
             // Stop ambient hunter + triage worker
             if (backgroundHunter != null) {

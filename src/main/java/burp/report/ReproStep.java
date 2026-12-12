@@ -70,15 +70,30 @@ public final class ReproStep {
     public int getPort() { return port; }
     public boolean isHttps() { return https; }
 
-    /** Full request as text (ISO-8859-1 preserves raw bytes 1:1), "" when absent. */
+    /** Full request as text, "" when absent. */
     public String requestText() {
-        return request == null ? "" : new String(request, StandardCharsets.ISO_8859_1);
+        return request == null ? "" : decode(request, request.length);
     }
 
     /** Response as text, capped so a huge body does not bloat the bundle; "" when absent. */
     public String responseText() {
         if (response == null) return "";
-        int cap = Math.min(response.length, 32768);
-        return new String(response, 0, cap, StandardCharsets.ISO_8859_1);
+        return decode(response, Math.min(response.length, 32768));
+    }
+
+    /**
+     * UTF-8 when the bytes are valid UTF-8 (so "ş", "ğ", "ü" in a JSON body survive into the exported curl
+     * and HAR), otherwise ISO-8859-1, which maps every byte 1:1 and therefore never fails on binary data.
+     * Decoding everything as ISO-8859-1, as before, turned every non-ASCII character into mojibake.
+     */
+    static String decode(byte[] bytes, int length) {
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(bytes, 0, length)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return new String(bytes, 0, length, StandardCharsets.ISO_8859_1);
+        }
     }
 }

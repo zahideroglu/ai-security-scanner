@@ -22,14 +22,44 @@ public class AccessOracle {
 
     public AccessOracle(IExtensionHelpers helpers) { this.helpers = helpers; }
 
-    private static final Pattern LOGIN = Pattern.compile(
-            "(<umb-auth|type=[\"']password[\"']|name=[\"']password[\"']|\"loginurl\"|>\\s*sign in|>\\s*log in|"
-            + "oturum aç|giriş yap|"
-            // session-EXPIRED signals (a 200 body that says the session died — e.g. Gateway WCF). Without
-            // these, a dead body-carried session reads as GRANTED and the scanner keeps testing on it.
-            + "oturum(unuz)?\\s*(sonlan|sona\\s*er|zaman\\s*aşım|geçersiz|kapan)|lütfen\\s*(tekrar|yeniden)\\s*giriş|"
-            + "session\\s*(has\\s*)?(expired|ended|timed?\\s*out|not\\s*found|is\\s*(no\\s*longer\\s*)?valid|invalid)|"
+    /** Explicit "this is the sign-in screen" markers. */
+    private static final Pattern LOGIN_MARKER = Pattern.compile(
+            "(<umb-auth|\"loginurl\"|>\\s*sign in|>\\s*log in|oturum aç|giriş yap)", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern PASSWORD_INPUT = Pattern.compile(
+            "type=[\"']password[\"']", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Session-DEAD signals: a 200 body that says the session died (e.g. a gateway that answers 200 with
+     * "Oturumunuz sonlanmıştır"). Without these a dead body-carried session reads as GRANTED and the scanner
+     * keeps testing on it.
+     *
+     * <p>Written to match a STATEMENT, not a field name: the words must be separated ("session expired",
+     * never the key {@code sessionExpired}), and "session is valid" is not a death notice. The earlier
+     * pattern matched {@code "sessionExpired":false}, {@code "sessionTimeout":300} and "session is valid",
+     * so perfectly healthy JSON responses were read as DENIED and real access went unreported. A JSON flag
+     * counts only when it actually says so ({@code "sessionExpired":true}, {@code "isSessionValid":false}).
+     */
+    private static final Pattern SESSION_DEAD = Pattern.compile(
+            "(oturum(unuz)?\\s*(sonlan|sona\\s*er|zaman\\s*aşım|geçersiz|kapan)|lütfen\\s*(tekrar|yeniden)\\s*giriş|"
+            + "\\bsession\\s+(has\\s+)?(expired|ended|timed\\s*out)\\b|"
+            + "\\bsession\\s+(is\\s+)?(no\\s+longer\\s+valid|not\\s+valid|invalid|not\\s+found)\\b|"
+            + "\"session_?expired\"\\s*:\\s*true|\"is_?session_?(valid|alive|active)\"\\s*:\\s*false|"
             + "sessionnotfound|please\\s*(re-?)?(login|log\\s*in|sign\\s*in)\\s*again)", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Is this 2xx body really a sign-in screen or a "your session is over" notice rather than the resource?
+     * A password field alone is not enough: a change-password, registration or user-edit form has one too.
+     * A sign-in form has exactly ONE password input; two or more is one of those other forms.
+     */
+    static boolean looksLikeLoginOrDeadSession(String body) {
+        if (body == null || body.isEmpty()) return false;
+        if (SESSION_DEAD.matcher(body).find() || LOGIN_MARKER.matcher(body).find()) return true;
+        int passwordInputs = 0;
+        java.util.regex.Matcher m = PASSWORD_INPUT.matcher(body);
+        while (m.find() && passwordInputs < 3) passwordInputs++;
+        return passwordInputs == 1;
+    }
 
     private static final Pattern PRIV_PATH = Pattern.compile(
             "(/umbraco(?!/api/(pagination|form))|/admin|/administrator|/manage|/management|/internal|/backoffice|"
@@ -57,12 +87,21 @@ public class AccessOracle {
 
     public boolean isBenignPath(String path) { return path != null && BENIGN_PATH.matcher(path).find(); }
 
+    private static final Pattern SESSION_ENDING_PATH = Pattern.compile(
+            "(logout|log-?off|sign-?out|signout|kill-?session|end-?session|revoke)", Pattern.CASE_INSENSITIVE);
+
+    /** An endpoint that ENDS the caller's session. Replaying it under a role destroys that role's session
+     *  for everything that runs after it (and for the campaigns sharing the session), so it is never replayed. */
+    public boolean isSessionEndingPath(String path) {
+        return path != null && SESSION_ENDING_PATH.matcher(path).find();
+    }
+
     private static final int MAX_PER_TYPE = 25;
 
     /** Trust rank of a role by name: anonymous=0, basic user=1, editor/manager=2, admin=3. */
     public static int rank(String roleName) {
         if (roleName == null) return 1;
-        String r = roleName.toLowerCase();
+        String r = roleName.toLowerCase(java.util.Locale.ROOT);
         if (r.contains("anon")) return 0;
         if (r.contains("admin") || r.contains("root") || r.contains("super") || r.contains("owner")) return 3;
         if (r.contains("editor") || r.contains("author") || r.contains("manager") || r.contains("staff")
@@ -92,12 +131,28 @@ public class AccessOracle {
         if (sc >= 300 && sc < 400) return AuthMatrix.Verdict.DENIED;          // redirect (often to login)
         if (sc >= 200 && sc < 300) {
             // A 200 that is actually a login page is NOT granted access.
-            if (body != null && body.length() < 40000 && LOGIN.matcher(body).find()) {
+            if (body != null && body.length() < 40000 && looksLikeLoginOrDeadSession(body)) {
                 return AuthMatrix.Verdict.DENIED;
             }
             return AuthMatrix.Verdict.GRANTED;
         }
         return AuthMatrix.Verdict.DENIED; // other 4xx/5xx
+    }
+
+    /**
+     * True only for an AUTHORIZATION denial: the application recognised the caller and refused THIS object
+     * (403, or 404 used as "not yours"). An authentication failure (401, a redirect to login, a 2xx sign-in
+     * or session-expired page) or a server error is NOT one — those say nothing about who the caller is, and
+     * a session that simply died mid-run must never be mistaken for the application telling two accounts apart.
+     */
+    public boolean isAuthorizationDenial(byte[] response) {
+        if (response == null) return false;
+        try {
+            int sc = helpers.analyzeResponse(response).getStatusCode();
+            return sc == 403 || sc == 404;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** Turn the filled matrix into violations. */

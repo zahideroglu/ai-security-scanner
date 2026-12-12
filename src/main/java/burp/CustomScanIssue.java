@@ -45,7 +45,7 @@ public class CustomScanIssue implements IScanIssue {
         String severity = finding.getEffectiveSeverity();
 
         // Map to Burp severity values
-        switch (severity.toLowerCase()) {
+        switch (severity.toLowerCase(java.util.Locale.ROOT)) {
             case "critical":
             case "high":
                 return "High";
@@ -86,7 +86,7 @@ public class CustomScanIssue implements IScanIssue {
 
         detail.append("<table>");
         detail.append("<tr>");
-        detail.append("<td><b>Severity:</b></td><td><b>").append(htmlEncode(finding.getEffectiveSeverity().toUpperCase())).append("</b></td>");
+        detail.append("<td><b>Severity:</b></td><td><b>").append(htmlEncode(finding.getEffectiveSeverity().toUpperCase(java.util.Locale.ROOT))).append("</b></td>");
         detail.append("<td>&nbsp;&nbsp;<b>CVSS Score:</b></td><td>").append(finding.getEffectiveCvss()).append("</td>");
         detail.append("</tr>");
         detail.append("<tr>");

@@ -30,7 +30,7 @@ public class ErrorForcingModule implements ScanModule {
 
     public List<Probe> plan(Baseline b, Settings s) {
         List<Probe> p = new ArrayList<>();
-        String ct = b.requestContentType == null ? "" : b.requestContentType.toLowerCase();
+        String ct = b.requestContentType == null ? "" : b.requestContentType.toLowerCase(java.util.Locale.ROOT);
         if (b.requestBody != null && !b.requestBody.isEmpty()) {
             if (ct.contains("json")) {
                 p.add(probe("Malformed JSON body", "{\"x\":"));
@@ -68,7 +68,7 @@ public class ErrorForcingModule implements ScanModule {
 
     private String extractBoundary(String contentType) {
         if (contentType == null) return null;
-        int i = contentType.toLowerCase().indexOf("boundary=");
+        int i = contentType.toLowerCase(java.util.Locale.ROOT).indexOf("boundary=");
         if (i < 0) return null;
         String b = contentType.substring(i + 9).trim();
         int semi = b.indexOf(';');

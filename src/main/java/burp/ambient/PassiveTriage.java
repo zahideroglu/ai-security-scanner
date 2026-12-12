@@ -144,13 +144,13 @@ public final class PassiveTriage {
         Sig s = new Sig();
         try {
             String method = ri.getMethod();
-            String path = ri.getUrl().getPath() == null ? "" : ri.getUrl().getPath().toLowerCase();
+            String path = ri.getUrl().getPath() == null ? "" : ri.getUrl().getPath().toLowerCase(java.util.Locale.ROOT);
             boolean nonRead = !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method);
 
             String auth = header(ri, "authorization");
             String cookie = header(ri, "cookie");
             String apiKey = header(ri, "x-api-key");
-            if (auth != null) s.authScheme = auth.toLowerCase().startsWith("bearer") ? "Bearer" : "Authorization";
+            if (auth != null) s.authScheme = auth.toLowerCase(java.util.Locale.ROOT).startsWith("bearer") ? "Bearer" : "Authorization";
             else if (apiKey != null) s.authScheme = "ApiKey";
             else if (cookie != null) s.authScheme = "Cookie";
             s.hasAuth = auth != null || cookie != null || apiKey != null
@@ -188,9 +188,9 @@ public final class PassiveTriage {
     }
 
     private String header(IRequestInfo ri, String name) {
-        String n = name.toLowerCase() + ":";
+        String n = name.toLowerCase(java.util.Locale.ROOT) + ":";
         for (String h : ri.getHeaders()) {
-            if (h.toLowerCase().startsWith(n)) {
+            if (h.toLowerCase(java.util.Locale.ROOT).startsWith(n)) {
                 int c = h.indexOf(':');
                 return c >= 0 ? h.substring(c + 1).trim() : "";
             }
@@ -282,7 +282,7 @@ public final class PassiveTriage {
     /** Map a stored finding type string to a triage class tag (or null if unrecognized). */
     static String classify(String type) {
         if (type == null) return null;
-        String t = type.toLowerCase();
+        String t = type.toLowerCase(java.util.Locale.ROOT);
         if (t.contains("idor") || t.contains("bola") || t.contains("access control")
                 || t.contains("authorization") || t.contains("object reference")) return C_IDOR;
         if (t.contains("mass assignment") || t.contains("mass-assignment")) return C_MASSASSIGN;
@@ -316,7 +316,7 @@ public final class PassiveTriage {
     private boolean isStaticAsset(IRequestInfo ri, byte[] response) {
         String path = ri.getUrl().getPath();
         if (path == null) path = "/";
-        if (path.toLowerCase().matches(
+        if (path.toLowerCase(java.util.Locale.ROOT).matches(
                 ".*\\.(js|mjs|css|png|jpg|jpeg|gif|bmp|tif|tiff|svg|ico|webp|avif|"
                 + "woff|woff2|ttf|otf|eot|map|mp4|mp3|wav|ogg|avi|mov|webm|pdf|zip|gz|rar)$")) {
             return true;
@@ -325,7 +325,7 @@ public final class PassiveTriage {
             try {
                 String mime = helpers.analyzeResponse(response).getInferredMimeType();
                 if (mime != null) {
-                    String mm = mime.toLowerCase();
+                    String mm = mime.toLowerCase(java.util.Locale.ROOT);
                     if (mm.contains("image") || mm.equals("jpeg") || mm.equals("png") || mm.equals("gif")
                             || mm.equals("css") || mm.equals("script") || mm.equals("font")
                             || mm.equals("video") || mm.equals("sound")) {

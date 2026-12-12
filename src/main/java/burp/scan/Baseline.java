@@ -32,6 +32,10 @@ public class Baseline {
     public String requestContentType = "";
     public boolean responseIsHtml;
     public String responseContentType = ""; // inferred mime / Content-Type of the baseline response
+    /** Raw bytes of the response actually used as the anchor — the captured one, or the fresh re-fetch when
+     *  the base carried none. Callers that need the caller's OWN response (AI judge, reproduction bundle,
+     *  agent baseline) must read it from here: {@code base.getResponse()} stays null for a synthetic base. */
+    public byte[] responseBytes;
 
     public static Baseline capture(IBurpExtenderCallbacks callbacks, IExtensionHelpers helpers,
                                    IHttpRequestResponse base) {
@@ -39,9 +43,23 @@ public class Baseline {
     }
 
     /** @param limiter site-wide throttle; when non-null the baseline re-fetch (when needed) acquires a slot
-     *  so it shares the global per-minute budget like every other target request. */
+     *  so it shares the global per-minute budget like every other target request. Only a SAFE read is ever
+     *  re-fetched by this overload. */
     public static Baseline capture(IBurpExtenderCallbacks callbacks, IExtensionHelpers helpers,
                                    IHttpRequestResponse base, burp.engine.SharedRateLimiter limiter) {
+        return capture(callbacks, helpers, base, limiter, false);
+    }
+
+    /**
+     * @param allowUnsafeRefetch when the base has no usable response, a fresh one is fetched by re-sending the
+     *        base request. For GET/HEAD/OPTIONS that is harmless. For any other method it RE-SUBMITS a
+     *        state-changing request, so it happens only when the caller passes {@code true} — i.e. the user
+     *        affirmed a test environment for this scan. Otherwise the baseline simply has no anchor
+     *        ({@code statusCode == 0}) and the modules that need one do not apply.
+     */
+    public static Baseline capture(IBurpExtenderCallbacks callbacks, IExtensionHelpers helpers,
+                                   IHttpRequestResponse base, burp.engine.SharedRateLimiter limiter,
+                                   boolean allowUnsafeRefetch) {
         Baseline b = new Baseline();
         b.base = base;
         b.helpers = helpers;
@@ -55,7 +73,7 @@ public class Baseline {
             b.parameters = ri.getParameters();
             b.requestHeaders = ri.getHeaders();
             for (String h : ri.getHeaders()) {
-                if (h.toLowerCase().startsWith("content-type:")) {
+                if (h.toLowerCase(java.util.Locale.ROOT).startsWith("content-type:")) {
                     b.requestContentType = h.substring(h.indexOf(':') + 1).trim();
                 }
             }
@@ -74,7 +92,8 @@ public class Baseline {
             // carry the same request headers as this captured response, so reusing it stays consistent —
             // only its timestamp differs, which the modules already absorb via length-ratio tolerances.
             byte[] resp = base.getResponse();
-            if (resp == null || isRedirectAnchor(helpers, resp)) {
+            boolean mayRefetch = allowUnsafeRefetch || MethodPolicy.isSafeRead(b.method);
+            if (mayRefetch && (resp == null || isRedirectAnchor(helpers, resp))) {
                 try {
                     if (limiter != null) limiter.acquire(); // share the global per-minute budget
                     IHttpRequestResponse fresh = callbacks.makeHttpRequest(base.getHttpService(), base.getRequest());
@@ -84,6 +103,7 @@ public class Baseline {
                 }
             }
             if (resp != null) {
+                b.responseBytes = resp;
                 IResponseInfo respInfo = helpers.analyzeResponse(resp);
                 b.statusCode = respInfo.getStatusCode();
                 b.responseHeaders = respInfo.getHeaders();
@@ -94,11 +114,11 @@ public class Baseline {
                 String mime = respInfo.getInferredMimeType();
                 String ctHeader = "";
                 for (String h : respInfo.getHeaders()) {
-                    if (h.toLowerCase().startsWith("content-type:")) { ctHeader = h.substring(h.indexOf(':') + 1).trim(); break; }
+                    if (h.toLowerCase(java.util.Locale.ROOT).startsWith("content-type:")) { ctHeader = h.substring(h.indexOf(':') + 1).trim(); break; }
                 }
                 b.responseContentType = (ctHeader.isEmpty() ? (mime == null ? "" : mime) : ctHeader);
-                b.responseIsHtml = (mime != null && mime.toLowerCase().contains("html"))
-                        || b.bodySnippet.toLowerCase().contains("<html");
+                b.responseIsHtml = (mime != null && mime.toLowerCase(java.util.Locale.ROOT).contains("html"))
+                        || b.bodySnippet.toLowerCase(java.util.Locale.ROOT).contains("<html");
             }
         } catch (Exception ignore) {
         }
@@ -124,9 +144,9 @@ public class Baseline {
 
     /** Value of a request header by name (case-insensitive), or null. */
     public String requestHeader(String name) {
-        String n = name.toLowerCase() + ":";
+        String n = name.toLowerCase(java.util.Locale.ROOT) + ":";
         for (String h : requestHeaders) {
-            if (h.toLowerCase().startsWith(n)) {
+            if (h.toLowerCase(java.util.Locale.ROOT).startsWith(n)) {
                 int c = h.indexOf(':');
                 return c >= 0 ? h.substring(c + 1).trim() : "";
             }

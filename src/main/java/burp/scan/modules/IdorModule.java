@@ -75,6 +75,11 @@ public class IdorModule implements ScanModule {
 
     public boolean appliesTo(Baseline b) {
         if (b.statusCode != 200) return false; // need a valid baseline object
+        // Never id-swap a PUT/PATCH/DELETE: that would write this caller's body over, or delete, another
+        // object, and this module's oracle is a READ oracle (it looks for another owner's data in the body).
+        // POST stays eligible (gateway/RPC-style read APIs); whether POST may be sent at all is decided by the
+        // caller's test-environment consent (see MethodPolicy / ScanManager.verifyIdorCandidate).
+        if (!burp.scan.MethodPolicy.idSwapAllowed(b.method, true)) return false;
         if (b.path != null && PUBLIC_OBJECT_PATH.matcher(b.path).find()) return false; // public graphic/media, not an owned object
         if (b.responseIsImageMedia()) return false;                                     // image/media (chart/avatar) = public, not an owned object
         if (!numericPathSegments(b.path).isEmpty()) return true;
@@ -189,7 +194,7 @@ public class IdorModule implements ScanModule {
             // it is removed before the decision.
             Set<String> foreign = OwnershipOracle.foreignOwnerTokens(
                     r.bodySnippet, selfBaseline, ctrl, publicBody);
-            foreign.remove(r.probe.payload == null ? "" : r.probe.payload.toLowerCase());
+            foreign.remove(r.probe.payload == null ? "" : r.probe.payload.toLowerCase(java.util.Locale.ROOT));
             // Also treat an ownership-semantic RESPONSE HEADER (X-User-Id / X-Account-Id / X-Owner-Id /
             // X-Tenant-Id …) whose value is ABSENT from our own baseline headers as foreign-owner evidence —
             // some APIs return the owning principal in a header, not the body. The strict header-name
@@ -197,7 +202,7 @@ public class IdorModule implements ScanModule {
             // endpoint that merely echoes our swapped id in a header is not mistaken for a leak.
             String baseHdrs = (b.responseHeaders == null) ? "" : String.join("\n", b.responseHeaders);
             Set<String> foreignHdr = OwnershipOracle.foreignOwnerHeaderTokens(r.responseHeaders, baseHdrs);
-            foreignHdr.remove(r.probe.payload == null ? "" : r.probe.payload.toLowerCase());
+            foreignHdr.remove(r.probe.payload == null ? "" : r.probe.payload.toLowerCase(java.util.Locale.ROOT));
             foreign.addAll(foreignHdr);
             // No foreign owner data → it is our own data, an id-ignoring endpoint, or an unprovable distinct
             // object. A single session cannot prove cross-owner access, so we DON'T guess: drop it (the
@@ -242,8 +247,11 @@ public class IdorModule implements ScanModule {
             int port = svc != null ? svc.getPort() : -1;
             boolean https = svc != null && "https".equalsIgnoreCase(svc.getProtocol());
             if (b.base != null && b.base.getRequest() != null) {
+                // The owner's response is the one the baseline actually used (captured, or freshly fetched
+                // when the base is synthetic) — b.base.getResponse() is null on the fresh-session path.
+                byte[] ownResp = b.responseBytes != null ? b.responseBytes : b.base.getResponse();
                 f.addReproStep(burp.report.ReproStep.own(
-                        b.base.getRequest(), b.base.getResponse(), host, port, https, b.method + " " + b.path));
+                        b.base.getRequest(), ownResp, host, port, https, b.method + " " + b.path));
             }
             if (attack != null && attack.rawRequest != null) {
                 f.addReproStep(burp.report.ReproStep.attack(
@@ -399,7 +407,7 @@ public class IdorModule implements ScanModule {
     // ----- nested / array JSON id probes (Burp's flat IParameter model misses these) ----------------
 
     private boolean isJsonBody(Baseline b) {
-        String ct = b == null || b.requestContentType == null ? "" : b.requestContentType.toLowerCase();
+        String ct = b == null || b.requestContentType == null ? "" : b.requestContentType.toLowerCase(java.util.Locale.ROOT);
         return ct.contains("json") && b.requestBody != null && !b.requestBody.isEmpty();
     }
 

@@ -54,7 +54,7 @@ public class MisconfigModule implements ScanModule {
         // --- Passive checks on the baseline response ---
         List<String> missing = blockPage ? new ArrayList<String>() : Signals.missingSecurityHeaders(b.responseHeaders);
         if (!missing.isEmpty()) {
-            boolean isApi = (b.path != null && b.path.toLowerCase().contains("/api/")) || !b.responseIsHtml;
+            boolean isApi = (b.path != null && b.path.toLowerCase(java.util.Locale.ROOT).contains("/api/")) || !b.responseIsHtml;
             String missingList = String.join(", ", missing);
             findings.add(new Finding(
                     "Security Misconfiguration", "Low", 0.9,
@@ -66,8 +66,8 @@ public class MisconfigModule implements ScanModule {
         }
         // Insecure cookie flags — only on SESSION/AUTH cookies (not LB/analytics infra cookies).
         for (String h : blockPage ? java.util.Collections.<String>emptyList() : b.responseHeaders) {
-            if (h.toLowerCase().startsWith("set-cookie:")) {
-                String low = h.toLowerCase();
+            if (h.toLowerCase(java.util.Locale.ROOT).startsWith("set-cookie:")) {
+                String low = h.toLowerCase(java.util.Locale.ROOT);
                 String cookieName = h.length() > 12 ? h.substring(12).split("=", 2)[0].trim() : "?";
                 // Skip infra/analytics cookies and anything that doesn't look like a session/identity token.
                 if (INFRA_COOKIE.matcher(cookieName).find() || !AUTH_COOKIE.matcher(cookieName).find()) continue;
@@ -105,9 +105,9 @@ public class MisconfigModule implements ScanModule {
             if (r.probe == null || !"CORS Misconfiguration".equals(r.probe.attackType) || !r.ok()) {
                 continue;
             }
-            String hdrs = r.responseHeaders == null ? "" : r.responseHeaders.toLowerCase();
-            boolean reflectsOrigin = hdrs.contains("access-control-allow-origin: " + EVIL_ORIGIN.toLowerCase())
-                    || hdrs.contains("access-control-allow-origin:" + EVIL_ORIGIN.toLowerCase());
+            String hdrs = r.responseHeaders == null ? "" : r.responseHeaders.toLowerCase(java.util.Locale.ROOT);
+            boolean reflectsOrigin = hdrs.contains("access-control-allow-origin: " + EVIL_ORIGIN.toLowerCase(java.util.Locale.ROOT))
+                    || hdrs.contains("access-control-allow-origin:" + EVIL_ORIGIN.toLowerCase(java.util.Locale.ROOT));
             boolean allowsCreds = hdrs.contains("access-control-allow-credentials: true");
             if (reflectsOrigin) {
                 Finding f = new Finding(

@@ -12,7 +12,6 @@ import burp.scan.modules.ErrorForcingModule;
 import burp.scan.modules.FileUploadModule;
 import burp.scan.modules.HttpMethodModule;
 import burp.scan.modules.IdorModule;
-import burp.scan.modules.MassAssignmentModule;
 import burp.scan.modules.MisconfigModule;
 import burp.scan.modules.ParamGuessModule;
 import burp.scan.modules.SsrfRedirectModule;
@@ -43,6 +42,15 @@ public class ActiveScanEngine {
     private final boolean singleRequest;
     private final burp.engine.SharedRateLimiter rateLimiter; // site-wide throttle shared with agents/recon/matrix (may be null)
     private final List<ScanModule> modules;
+    /** When non-null, only modules whose id is in this set run (e.g. a read-only access-control sweep). */
+    private java.util.Set<String> onlyModules;
+
+    /** Restrict this engine to the given module ids (see each module's {@code id()}). Returns {@code this}. */
+    public ActiveScanEngine onlyModules(String... ids) {
+        this.onlyModules = (ids == null || ids.length == 0)
+                ? null : new java.util.HashSet<>(Arrays.asList(ids));
+        return this;
+    }
 
     public ActiveScanEngine(IBurpExtenderCallbacks callbacks, IExtensionHelpers helpers,
                             AiApiClient aiClient, Settings settings,
@@ -79,7 +87,6 @@ public class ActiveScanEngine {
                 new SsrfRedirectModule(),
                 new CaptchaBypassModule(),   // A07 CAPTCHA / auth-step bypass (AI-adjudicated)
                 new BruteForceModule(),      // B01 weak/guessable password (intrusive)
-                new MassAssignmentModule(),  // BOPLA / mass assignment (intrusive)
                 new FileUploadModule()
         );
     }
@@ -106,6 +113,10 @@ public class ActiveScanEngine {
         java.util.List<String> summary = new java.util.ArrayList<>();
         try {
             for (ScanModule m : modules) {
+                if (burp.engine.RunControl.stopped(listener)) break; // Stop pressed / extension unloading
+                if (onlyModules != null && !onlyModules.contains(m.id())) {
+                    continue; // outside this run's module set
+                }
                 if (!m.isEnabled(settings)) {
                     summary.add(m.id() + ":kapalı");
                     continue;
@@ -167,7 +178,7 @@ public class ActiveScanEngine {
 
     private int rank(String sev) {
         if (sev == null) return 0;
-        switch (sev.toLowerCase()) {
+        switch (sev.toLowerCase(java.util.Locale.ROOT)) {
             case "critical": return 4;
             case "high": return 3;
             case "medium": return 2;

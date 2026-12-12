@@ -1,14 +1,10 @@
 package burp.engine;
 
 /**
- * Callback interface the UI implements to observe (and, in guided mode,
- * gate) the detection pipeline.
+ * Callback interface the UI implements to observe the detection pipeline.
  *
- * All callbacks are invoked from the pipeline's background worker thread.
- * UI implementations MUST marshal to the EDT (SwingUtilities.invokeLater)
- * themselves. The ONLY method that may block is {@link #awaitApproval},
- * which blocks the worker thread until the user decides - this never
- * touches the EDT and so keeps the UI responsive.
+ * All callbacks are invoked from the pipeline's background worker thread and must not block.
+ * UI implementations MUST marshal to the EDT (SwingUtilities.invokeLater) themselves.
  *
  * @author Zahid Eroglu
  */
@@ -24,14 +20,10 @@ public interface StageListener {
     void onStageComplete(DetectionStage stage, StageResult result);
 
     /**
-     * Guided-mode gate. Called before each stage when RunMode is GUIDED.
-     * Return true to run the stage, false to abort the remaining run.
-     * In automatic mode this is never called.
-     *
-     * @param nextStage  the stage awaiting approval
-     * @param lastResult result of the previous stage (null before the first)
+     * True once the user stopped this run (Stop button, tab closed). Engines poll it between requests via
+     * {@link RunControl#stopped}. Default: a listener with no UI is never aborted on its own.
      */
-    boolean awaitApproval(DetectionStage nextStage, StageResult lastResult);
+    default boolean isAborted() { return false; }
 
     /** An individual active test is about to be sent (EXECUTE stage). */
     default void onTestStarted(String description, String location, String target, String payload) {}
@@ -56,4 +48,20 @@ public interface StageListener {
 
     /** Raw request/response bytes for the finished probe (for UI preview). */
     default void onTestResult(int rowId, byte[] rawRequest, byte[] rawResponse) {}
+
+    // ----- whole-site runs (many endpoints under one observer) --------------------------------------
+    // Defaults do nothing, so an engine can report site-level progress to ANY listener. These used to exist
+    // only on the Swing run view, which tied every site-wide scan to that one class.
+
+    /** A site-wide run over {@code total} endpoints is starting. */
+    default void prepareSiteScan(String title, int total) {}
+
+    /** One line for the run's log. */
+    default void siteLog(String line) {}
+
+    /** Short "where are we" text (e.g. "12 / 48"). */
+    default void siteStatus(String status) {}
+
+    /** The site-wide run ended. */
+    default void siteDone(int findings, boolean abortedEarly) {}
 }

@@ -9,7 +9,7 @@
 
 **Agentic, AI-adjudicated security testing for Burp Suite**
 
-[Features](#-features) • [Detection](#-how-detection-works) • [Auth Matrix](#-authorization-matrix) • [Scenario BOLA](#-scenario-based-bolaidor) • [Login Profiles](#-login-profiles-fresh-sessions-moved-here-2026-06-25) • [WAF/FW](#-waffw-evasion-min-istek-maks-bulgu) • [Install](#-installation) • [Usage](#-usage) • [Config](#-configuration)
+[Status](#-status-and-limitations) • [Features](#-features) • [Detection](#-how-detection-works) • [Auth Matrix](#-authorization-matrix) • [Scenario BOLA](#-scenario-based-bolaidor) • [Login Profiles](#-login-profiles-fresh-sessions-moved-here-2026-06-25) • [WAF/FW](#-waffw-evasion-min-istek-maks-bulgu) • [Install](#-installation) • [Usage](#-usage) • [Config](#-configuration)
 
 **🇬🇧 English** · [Türkçe](README.tr.md)
 
@@ -23,83 +23,106 @@
 
 > ### 🆕 Latest (2026-06 → 2026-07) — access-control–first, WAF-aware, banking-grade
 > The tool now leans into what Burp's own scanner **cannot** do well: **IDOR / BOLA / BAC (broken access control)**. Highlights of the current line:
-> - **Ownership-aware IDOR/BOLA** (`OwnershipOracle`) — public-resource + own-data discriminators kill the two biggest IDOR false positives; only a *proven cross-owner leak* is flagged. Now also covers **nested / array JSON ids** (`{"account":{"id":…}}`, `[{"orderId":…}]`) that Burp's flat parameter model misses, plus **write-IDOR** (idempotent PUT/PATCH replay with a status oracle).
+> - **Ownership-aware IDOR/BOLA** (`OwnershipOracle`) — public-resource + own-data discriminators remove the two biggest IDOR false positives; a candidate is reported only when another owner's identity data is in the response. Also covers **nested / array JSON ids** (`{"account":{"id":…}}`, `[{"orderId":…}]`) that Burp's flat parameter model misses, plus **write-IDOR** (PUT/PATCH replay with a status oracle, consent-gated).
 > - **AI-only by default** — the deterministic module barrage and `/logs`,`/api` directory brute-forcing are **off by default**; a scan focuses its requests on IDOR/BOLA/BAC. (SQLi & XSS checks were **removed** — Burp covers those.)
 > - **WAF / firewall aware ("min istek, maks bulgu")** — one global `SharedRateLimiter` funnels *every* request under a per-minute ceiling with jitter, plus a reactive per-host WAF circuit-breaker. Fewer, smarter requests instead of a blocking-triggering barrage.
 > - **Banking-grade login profiles** — a capture-from-history wizard mints **fresh sessions per scan**; pick which body field is `{user}`/`{pass}` (for complex JSON logins), auto-configures body-carried sessions (e.g. Gateway `sessionToken`), copy/search, and actionable login diagnostics.
-> - **Zero-config team distribution** — AI keys can be bundled in the jar (gitignored source) so teammates just load-and-go. See [Credentials](#credentials--secrets).
+> - **Secrets stay out of the repo and out of the jar** — keys resolve from environment variables or `~/.appsechunter/secrets.json`; bundling them into a jar for an internal hand-out is an explicit opt-in. See [Credentials](#credentials--secrets).
+>
+> **Read [Status and limitations](#-status-and-limitations) first** — it says what has and has not been verified.
 
 **v2.0** adds three major capability pillars; **v2.1** builds scenario-based ground-truth BOLA/IDOR on top and consolidates the UI to a single-click "scan everything" workflow:
 
 | Pillar | What it does |
 |--------|-------------|
 | **Authorization Matrix** | Automatically discovers roles from history, builds a role × endpoint matrix, and hunts BOLA/IDOR/privilege-escalation with three AccessOracle verdict rules |
-| **AI Adjudication** | Every deterministic finding and every matrix violation is reviewed by the AI before it reaches you — false positives are flagged and learning is fed back |
-| **Report-Reproduction Probes (B01–B08)** | Eight auto-detection modules that fire additional confirmation probes (error forcing, HTTP method manipulation, transport downgrade, content discovery, parameter guessing, brute-force success-detection) so every finding ships with reproduction evidence |
-| **Scenario-Based BOLA/IDOR** *(v2.1)* | Builds an `AccessModel` (ground-truth ownership map from history + active discovery), then drives cross-owner scenarios deterministically (`ScenarioAccessTester`) **and** agentically (`AgentPentestEngine + AccessModel`). Near-zero false positives because every finding is proven against owned vs. foreign objects |
-| **One-click "Hepsini Tara"** *(v2.1)* | Single right-click item fires the entire campaign — fast scan + playbook + site scan + auth matrix + scenario BOLA — all in background threads; no manual orchestration needed |
+| **AI Adjudication** | Inferential findings are reviewed by the AI before they reach you; refuted ones are hidden from the Findings tab and Burp Issues (and stored as false positives). Factual findings (a header that is literally missing) are not put to a vote |
+| **Deterministic modules (B01–B06)** | Stand-alone checks in the opt-in heuristic layer: error forcing, HTTP method, transport, content discovery, parameter guessing, brute-force success-detection. They are independent modules, not confirmation probes attached to other findings |
+| **Scenario-Based BOLA/IDOR** *(v2.1)* | Builds an `AccessModel` (which identity was seen accessing which object, from history + active discovery), then replays each object under the other identities (`ScenarioAccessTester`) and lets the agent work over the same model. A result is reported as **confirmed** only when the two identities are proven to be different accounts; otherwise it is surfaced as a single **needs-review** lead |
+| **One-click "Hepsini Tara"** *(v2.1)* | Single right-click item fires the campaign in background threads: auto auth-matrix, AI-framework fingerprint, and (with AI configured) one merged access-control run — single-identity IDOR, cross-owner BOLA, chain BOLA, agentic pass — plus the AI site hunt. The deterministic fast/site scans are added only when the heuristic layer is enabled |
 
 > ⚠️ Active and autonomous scanning send real attack requests. Use **only on systems you are authorized to test.**
+
+---
+
+## 🧪 Status and limitations
+
+This is a working research tool, not a measured product. What that means concretely:
+
+**Verified**
+- Builds on JDK 8 (`./gradlew jar`). The unit tests (`./gradlew test`, JDK 12) cover the pure decision logic: which HTTP methods may be sent, the WAF circuit breaker, the access-control gate, sign-in / dead-session detection, finding classification (including under a Turkish default locale), the distinct-account proof, credential redaction, the scan marker, the AI-framework probe's decisions and the verifier's reply parsing.
+
+**Not verified**
+- **Detection quality has not been measured.** [`docs/benchmark.md`](docs/benchmark.md) defines a scorecard (precision, recall, fabricated-critical count) against OWASP Juice Shop / DVWA; its run history is empty. There are no precision or recall numbers, so treat every finding as a lead to verify.
+- The November 2026 audit fixes (see the changelog) are unit-tested but have not yet been exercised inside Burp against a live target.
+
+**Known limitations**
+- *Single-identity IDOR* swaps numeric ids only and reports a candidate only after an AI confirmation. Two objects of the same owner can look like "another owner's data" to it.
+- *Cross-owner BOLA* can only confirm a finding when two identities are proven to be different accounts — in practice, configure login profiles for at least two accounts. "Ownership" is inferred from "accessed with HTTP 200", so data shared between accounts can still be flagged.
+- *APIs that read with POST* (gateway / RPC style) are tested only with the test-environment consent, because the same replay would re-submit a real write.
+- *WAF breaker*: a WAF that blocks with a bare 403 and no recognisable block page is not detected.
+- *Agent*: its prompts are not yet credential-redacted; its read-only guard checks the base request's method, and a model-supplied path or method-override header is not yet re-validated against Burp's scope exclusions.
+- *Not usable as shipped*: the Enterprise Gateway provider (its token endpoint is a placeholder with no setting).
+- Built on the legacy Burp Extender API. The local database is one file shared by all engagements.
 
 ---
 
 ## ✨ Features
 
 ### 2026-06 → 2026-07 — Access-control focus, WAF-aware, banking login profiles
-- 🔓 **Ownership-aware IDOR/BOLA** — `burp.authz.OwnershipOracle` classifies each candidate as `CONFIRMED_IDOR / FP_PUBLIC / FP_OWN_DATA / AMBIGUOUS`: it always sends an **anonymous public probe**, tolerates volatile/own-data noise, and reports **only** when a *foreign owner's* data actually leaks. Suppress-unless-confirmed.
+- 🔓 **Ownership-aware IDOR/BOLA** — `burp.authz.OwnershipOracle` provides the comparisons (body equivalence, owner-identity tokens, auth stripping); `IdorModule` uses them with an **anonymous public probe** and an invalid-id control, and keeps a candidate only when a *foreign owner's* identity data is in the response. One identity cannot prove ownership, so the candidate is reported only after the AI confirms it (suppress-unless-confirmed).
 - 🧬 **Nested / array JSON id IDOR** — `burp.scan.JsonIds` extracts id-like fields at any depth (`{"account":{"id":1}}`, `[{"orderId":1},{"orderId":2}]`) and swaps them surgically (byte-offset splice, no re-serialize), feeding both single-session IDOR and the cross-owner ownership model.
-- ✍️ **Write-IDOR / mutating BOLA** — `ScenarioAccessTester` replays a victim's **PUT/PATCH** as the attacker (idempotent — victim's own body) with a status oracle (valid id → GRANTED, invalid id → DENIED) ⇒ **Critical, CONFIRMED**. Gated by the per-scan test-environment consent (DELETE/POST excluded).
-- 🎯 **Single-session endpoint-param IDOR always runs** — parameter → IDOR (value-swap + ownership) fires on every id-bearing host endpoint **in addition to** cross-owner BOLA (they are complementary), so id-param coverage is never skipped when ≥2 accounts are configured. AI-independent (deterministic).
-- 🚦 **WAF/FW evasion — "min istek, maks bulgu"** — a single global `burp.engine.SharedRateLimiter` funnels every target request under a configurable **per-minute ceiling** (default 100/min) + per-second smoothing + jitter (FW protection), plus a reactive **per-host WAF circuit-breaker** (`noteResult` / `isHostBlocked`, 25 s bounded send, slow-on-first-signal, 5–15 min host cool-down). See [WAF/FW evasion](#-waffw-evasion-min-istek-maks-bulgu).
+- ✍️ **Write-IDOR / mutating BOLA** — with the per-scan test-environment consent, `ScenarioAccessTester` replays a victim's **PUT/PATCH** as the attacker (the body the owner already sent) with a status oracle (valid id → GRANTED, invalid id → DENIED). It is Critical/confirmed only when that control was built, answered and denied; otherwise it is a needs-review lead. A **DELETE is never replayed**. A replayed PUT/PATCH is a real write: if the endpoint is vulnerable the object is rewritten with that (possibly stale) body.
+- 🎯 **Single-identity endpoint-param IDOR always runs** — parameter → IDOR (value-swap + ownership) runs on the host's id-bearing endpoints **in addition to** cross-owner BOLA. Probing and the foreign-owner check are deterministic; **reporting needs an AI confirmation**, so with no AI configured this pass can find candidates but reports none. Read-only by default (GET/HEAD/OPTIONS); POST is included only with the test-environment consent; PUT/PATCH/DELETE are never id-swapped.
+- 🚦 **WAF/FW evasion — "min istek, maks bulgu"** — a single global `burp.engine.SharedRateLimiter` funnels every target request under a configurable **per-minute ceiling** (default 100/min) + per-second smoothing + jitter (FW protection), plus a reactive **per-host WAF circuit-breaker** (`noteResult` / `isHostBlocked`, slow-on-first-signal, 15 min host cool-down; the 25 s bounded send applies to the deterministic engine's probes). See [WAF/FW evasion](#-waffw-evasion-min-istek-maks-bulgu).
 - 🔑 **Banking-grade login profiles** — capture from proxy history; **field-mapping pickers** choose which body field is `{user}`/`{pass}` (for complex JSON logins where auto-detect can't); **body-carried session** auto-config (token injected into a JSON field like Gateway `sessionToken`, not an `Authorization` header); **Copy** a profile; **search** the history picker; **OTP/STS login warning**; and rich `LoginManager` diagnostics (HTTP status, empty-vs-missing token, response preview) instead of a dead-end "token not found".
 - 🧭 **AI-only by default** — `heuristicScanEnabled = false` and `contentDiscoveryEnabled = false`: the deterministic OWASP-module barrage and `/logs`,`/api` directory brute-forcing are off; the access-control layer (matrix + scenario BOLA + agentic) still runs. Flip either flag in settings to re-enable.
-- 🌍 **Bilingual UI (TR/EN)** — `burp.i18n.I18n` catalog (~460 keys) + language switch; findings render in the selected language.
-- 📦 **Zero-config secrets** — `burp.SecretsProvider` resolves keys env → `~/.appsechunter/secrets.json` → **jar-bundled `/secrets.json`** (gitignored source) for turnkey internal team distribution.
+- 🌍 **Bilingual UI (TR/EN)** — `burp.i18n.I18n` catalog (800+ keys) + language switch; finding text renders in the selected language. Not yet bilingual: the DOCX report (Turkish) and some verification notes.
+- 📦 **Secrets** — `burp.SecretsProvider` resolves keys env → `~/.appsechunter/secrets.json` → a jar-bundled `/secrets.json`. The bundled file is left **out** of the jar unless you build with `-PbundleSecrets=true`.
 
 ### Core engine
-- ⚡ **Fast deterministic OWASP engine** — an **opt-in** heuristic layer (`heuristicScanEnabled`, off by default) of access-control–oriented active modules, parallel request sending, global rate limiting, dedup. ~5–8 s per endpoint.
+- ⚡ **Fast deterministic OWASP engine** — an **opt-in** heuristic layer (`heuristicScanEnabled`, off by default) of active modules, parallel request sending, global rate limiting, dedup. Per-endpoint time depends on the rate limits (not measured).
 - 🤖 **Cloud or local AI** — OpenAI-compatible cloud endpoint or a local model (Ollama / LM Studio / llama.cpp) with presets, model auto-discovery, and a connection test.
-- 🧭 **Staged AI detection pipeline** — 7 visible stages (Recon → Hypothesis → Test Plan → Execute → Analyze → Verify → Report) in **Automatic** or **Guided** mode.
+- 🧭 **Staged AI detection pipeline** — 7 visible stages (Recon → Hypothesis → Test Plan → Execute → Analyze → Verify → Report).
 - 🌐 **Two scan scopes** — single request, or **Whole Site + History** (site map + proxy history, merged + deduped; POST/parameterized prioritized).
 - 📊 **Visual Detection tab** — per-run sub-tabs, live Active Tests table, counters, progress bar, request/response preview per row.
 
 ### v2.1 — Scenario-based BOLA/IDOR (ground truth)
-- 🎯 **AppAccessModel** — `AccessModelBuilder` builds an object-ownership map from proxy history: each identity *owns* the ids it accessed with HTTP 200; silent active discovery replays owned GETs to validate the map.
-- 🔐 **Ground-Truth ScenarioAccessTester** — for each attacker A × object owned by B≠A, replays B's request *as A* (`MultiSessionTester.replayAs`); if HTTP 200 → AI `judgeAccessControl` with baseline (A's own object) + manipulated (B's foreign object) + negative control (invalid id). Finding label: **BOLA (Ground-Truth)**.
+- 🎯 **AppAccessModel** — `AccessModelBuilder` builds an object map from proxy history: an identity is *recorded as owner* of the ids it accessed with HTTP 200 (an inference — shared data it merely viewed is recorded the same way); silent active discovery replays those GETs and drops the ones now refused.
+- 🔐 **ScenarioAccessTester** — for each attacker A × object recorded under B≠A, replays B's request *as A* (`MultiSessionTester.replayAs`), with an anonymous probe (public data) and an invalid-id control. The result is **confirmed** only when A and B are proven to be different accounts (A was refused another object of B, or a second known-distinct account read the same object, or their own identity data is disjoint); then the AI may still refine it. Without that proof the pair's results become one **needs-review** finding. Finding label: **BOLA (Ground-Truth)**.
 - 🤖 **Agentic BOLA driver** — `AgentPentestEngine.setAccessModel(model)` injects the full ownership map into the agent's context ("A owns {…}; B owns {…}; intended policy …") so the ReAct agent drives provable cross-owner / multi-step scenarios using existing `send_request` / `replay_as_session` / `compare` actions.
-- 🖱️ **One-click "Hepsini Tara"** — new `startEverything` fires the full campaign in one confirmation: fast scan + playbook hunt (if AI) + site scan + auto auth-matrix + scenario BOLA (ground-truth) + agentic BOLA (if AI). No manual orchestration needed.
+- 🖱️ **One-click "Hepsini Tara"** — `startEverything` fires the campaign after one confirmation: auto auth-matrix + AI-framework fingerprint always; with AI, the merged access-control run and the AI site hunt; the deterministic fast/site scans only when the heuristic layer is on.
 - 📋 **Scanner toolbar slimmed** — removed Quick Tests / Dynamic Tests / AI Autonomous buttons; toolbar now: **🚀 Hepsini Tara** + New Scan + Scan Domain + Close Tab.
 
 ### v2.0 — AI adjudication
-- 🧠 **AI Adjudication** — every candidate finding from the deterministic engine and every authorization-matrix violation is evaluated by the AI before reporting. Refuted findings are FP-flagged (kept but grayed) rather than silently dropped. Activates automatically when AI is configured; fails open so scanning continues if the AI is unavailable.
+- 🧠 **AI Adjudication** — inferential candidates from the deterministic engine are evaluated by the AI before reporting. Refuted findings are hidden from the Findings tab and Burp Issues and stored as false positives. If the AI cannot be reached, scanning continues but an unverified high-severity claim is capped (fail-closed), and a candidate that needs confirmation stays hidden.
 - 🔎 **AI-driven BOLA/IDOR** — `IdorModule` captures baseline and manipulated response bodies; the AI compares them to confirm real cross-owner data leakage rather than cosmetic differences.
 
 ### v2.0 — Authorization Matrix
 - 🔐 **Authorization Matrix (Yetki Matrisi)** — role × endpoint access-control matrix built on `MultiSessionTester.replayAs`. Automatically harvests roles from proxy history (`SessionHarvester`) and tests every combination.
-- 🎯 **AccessOracle verdicts** — three layered verdict rules (V1: status-code diff, V2: body-length diff, V3: AI body-diff) to classify each cell as `ALLOWED / BLOCKED / SUSPICIOUS`.
-- 📋 **Visual matrix tab** — colour-coded grid (green/red/yellow), CSV and HTML export.
-- 📂 **OpenAPI importer** — feed an OpenAPI 3.x spec to seed the matrix with endpoints even before you browse them (`burp/spec/OpenApiImporter`).
-- ⚠️ **Mutating-method consent** — POST/PUT/DELETE matrix replays ask for confirmation before sending.
+- 🎯 **AccessOracle** — each cell is `GRANTED / DENIED / ERROR`. Three violation rules: V1 an anonymous caller is granted a protected path; V2 a low-rank role is granted a privileged path; V3 two identities receive the *same* object that carries personal data (deterministic comparison, reported as needs-review — the matrix has no ownership information).
+- 📋 **Visual matrix tab** — colour-coded grid, CSV and HTML export.
+- ⚠️ **Mutating-method consent** — POST/PUT/PATCH matrix replays run only with the per-scan test-environment consent; a DELETE is never replayed.
 
 ### v2.0 — Report-reproduction probes
 - 🔬 **B01 Error Forcing** — triggers verbose server error pages to surface stack traces and framework banners.
-- 🔬 **B02 HTTP Method** — tests non-standard verbs (TRACE, PUT, DELETE, PATCH, OPTIONS) on every endpoint.
-- 🔬 **B03 Transport** — checks HTTP→HTTPS downgrade and HSTS absence.
-- 🔬 **B04 Content Discovery** — probes common hidden paths (`.git`, `/.env`, `/api/swagger.json`, `/actuator`, backup files).
-- 🔬 **B05 Param Guess** — appends common hidden parameters (`debug`, `test`, `admin`, `id`, `token`, `key`) to reveal additional surfaces.
-- 🔬 **B06 Brute-Force Success Detection** — characterises success vs. failure responses to detect missing rate-limiting without sending thousands of requests.
+- 🔬 **B02 HTTP Method** — TRACE and OPTIONS against the site root (no PUT/DELETE is sent).
+- 🔬 **B03 Transport** — checks the HTTP→HTTPS redirect (HSTS absence is reported by the misconfiguration module).
+- 🔬 **B04 Content Discovery** — a short list of sensitive paths; runs only when `contentDiscoveryEnabled` is on.
+- 🔬 **B05 Param Guess** — appends privilege-style parameters (`admin`, `isAdmin`, `role`, `internal`, `showAll`, `draft`, …).
+- 🔬 **B06 Brute Force** — a small fixed number of login attempts to detect missing lockout / rate limiting (intrusive).
 - 🔬 **B07–B08 Raw-Request Escape Hatch** — `Probe.rawRequest` / `overrideService` + `RequestKit` let modules send fully custom HTTP requests outside the normal parameter-mutation loop.
 
 ### Ambient Copilot
 - 🛰️ **Ambient Security Copilot** — passively watches proxy traffic, scores endpoints **LLM-free**, surfaces a live **Opportunities** feed with one-click *Test / Quick scan / Ignore*.
-- 🎯 **Autonomous background hunter** — **auto-starts on extension load** *(2026-06-25)* and tests queued in-scope endpoints within a global **token / time / concurrency / rate** budget; scope-only, read/idempotent. Stop it any time from the **kill switch in the Copilot panel**.
+- 🎯 **Autonomous background hunter** — **auto-starts on extension load** *(2026-06-25)* and tests queued in-scope endpoints, read-only (GET/HEAD/OPTIONS bases), under the shared rate limiter and the concurrency setting. The token and time budgets default to **0 = unlimited** — set them in Settings. Stop it any time from the **kill switch in the Copilot panel**. With an empty Burp scope nothing is hunted.
 - 📖 **Playbook-driven agentic pentester** — ReAct (observe→reason→act) loop specialized per endpoint by editable Markdown playbooks (IDOR/BOLA, business logic, auth/JWT, mass-assignment, multi-step).
-- 🧠 **Learning loop** — confirmed findings and false-positive marks feed back per host so the copilot stops suggesting fruitless classes.
+- 🧠 **Learning loop** — stored findings and false-positive marks adjust the per-host triage score of a vulnerability class (a nudge, not a hard filter).
 
 ### General
 - 💬 **Security Assistant** — built-in chatbot for vulnerability questions, exploitation guidance, and remediation advice.
-- 🛡️ **Per-scan safety gate** — intrusive tests (brute force, file upload, active SSRF, command-timing) now run **by default** *(2026-06-25)*, but every scan that would fire them first shows a **per-scan confirmation dialog** you must accept.
-- 🔎 **Single Findings view** — all findings in one place with run-level de-duplication, Burp Issues integration, PoC generation, and export.
+- 🛡️ **Per-scan safety gate** — when the heuristic layer is on, its intrusive tests (brute force, file upload, active SSRF) are enabled, and every scan that would fire them — from the context menu or the Copilot — first shows a **per-scan confirmation dialog**. State-changing replays need a separate test-environment consent; `burp.scan.MethodPolicy` is the single rule for which HTTP methods may be sent.
+- 🔎 **Single Findings view** — all findings in one place with run-level de-duplication, Burp Issues integration, a reproduction note per finding (recorded requests with credentials stripped — no exploit code), and export.
 
 ---
 
@@ -107,13 +130,13 @@
 
 | Approach | Speed | When to use |
 |----------|-------|-------------|
-| **Fast Active Scan** (deterministic) | ~5–8 s / endpoint | **Recommended.** Modules send probes and judge by deterministic signals. AI adjudicates each candidate before reporting. |
+| **Fast Active Scan** (deterministic) | depends on rate limits | Opt-in heuristic layer. Modules send probes and judge by deterministic signals; the AI adjudicates inferential candidates before reporting. |
 | **Authorization Matrix** | seconds–minutes | Discovers roles automatically, then tests every role × endpoint combination for BOLA/IDOR/priv-esc. |
-| **Scenario-Based BOLA/IDOR** *(v2.1)* | minutes (budgeted) | Builds an ownership map from history; proves cross-owner access with ground-truth objects. Near-zero FP. |
+| **Scenario-Based BOLA/IDOR** *(v2.1)* | minutes (capped at 80 replays) | Builds an object map from history and replays each object under the other identities. Confirmed only with proof that the identities are different accounts; needs ≥ 2 accounts to prove anything. |
 | **Agentic BOLA** *(v2.1)* | adaptive, budgeted | AI drives cross-owner + multi-step scenarios using the ownership map; owns stages + reports internally. |
 | **Ambient Copilot** (passive) | instant, LLM-free | Watches proxy traffic, scores endpoints, surfaces Opportunities while you work. |
 | **Agentic / Playbook** (AI pentester) | adaptive, budgeted | ReAct loop specialized by playbooks; hunts access-control / logic / auth flaws. Manual or autonomous. |
-| **AI Staged** (Automatic / Guided) | slower (per-request AI) | Deep recon→plan→execute→verify with optionally-approved stages. |
+| **AI Staged** | slower (per-request AI) | Recon→plan→execute→verify, shown stage by stage. |
 
 ### OWASP module coverage (deterministic)
 
@@ -121,29 +144,28 @@
 
 | Module | Class | Detects |
 |--------|-------|---------|
-| **IDOR** | A01 | Numeric/UUID id swap in URL path, params **and nested/array JSON bodies**; **ownership-aware** (public + own-data discriminators) → only proven cross-owner leakage; AI body-diff confirms |
-| **Access Control** | A01 | Auth/cookie removal + JWT `alg=none` forgery → resource still served; **write-IDOR** (PUT/PATCH status oracle) |
+| **IDOR** | A01 | **Numeric** id swap (neighbour ids) in URL path, params **and nested/array JSON bodies**; **ownership-aware** (public + own-data discriminators); reported after AI confirmation. Non-numeric ids (UUIDs) are not swapped here — the chain tester handles ids taken from other responses |
+| **Access Control** | A01 | Auth/cookie removal + JWT `alg=none` forgery → resource still served (write-IDOR lives in the cross-owner tester, not this module) |
 | **Misconfiguration** | A05 | Missing security headers, CORS reflection, version banners, insecure cookie flags |
-| **Mass Assignment** | A08 | Extra privileged fields accepted on write endpoints |
-| **SSRF / Open Redirect** | A10 | Open redirect (always); localhost/cloud-metadata SSRF (intrusive) |
+| **SSRF / Open Redirect** | A10 | Open redirect; cloud-metadata SSRF probe (intrusive, no out-of-band confirmation) |
 | **CAPTCHA bypass** | — | Weak/omittable CAPTCHA on protected flows |
 | **Brute Force** | A07 | Missing rate-limit / account-lockout on login (intrusive) |
 | **File Upload** | A04/A05 | Dangerous-extension upload acceptance (intrusive) |
 
 > These deterministic modules form the **opt-in** heuristic layer (`heuristicScanEnabled`, **off by default**). The default AI scan runs the **access-control layer** (auth matrix + ground-truth/agentic BOLA + ownership-aware IDOR) instead.
 
-### Report-reproduction probes (B-series)
+### Deterministic module ids (B-series)
 
-Every deterministic finding is supplemented by one or more B-series confirmation probes before it reaches the Findings view. This ensures each reported issue ships with concrete reproduction evidence rather than a single anomalous response.
+These are stand-alone modules of the opt-in heuristic layer. They do not run as confirmation probes for other findings.
 
 ```
 B01 Error Forcing       — verbose error pages, stack traces, framework banners
-B02 HTTP Method         — TRACE / PUT / DELETE / PATCH / OPTIONS on every endpoint
-B03 Transport           — HTTP→HTTPS downgrade, HSTS check
-B04 Content Discovery   — .git, /.env, /actuator, /api/swagger.json, backup files
-B05 Param Guess         — hidden parameter injection (debug, admin, id, token, key…)
-B06 Brute Success       — rate-limit/lockout characterisation (reads success/fail shape)
-B07-B08 Raw Request     — fully custom HTTP via Probe.rawRequest + RequestKit
+B02 HTTP Method         — TRACE / OPTIONS against the site root
+B03 Transport           — HTTP→HTTPS redirect
+B04 Content Discovery   — a short list of sensitive paths (only with contentDiscoveryEnabled)
+B05 Param Guess         — privilege-style parameters (admin, isAdmin, role, internal, showAll…)
+B06 Brute Force         — missing lockout / rate limiting on login (intrusive)
+Raw request             — Probe.rawRequest + RequestKit let a module send a fully custom request
 ```
 
 ---
@@ -154,22 +176,18 @@ The **Yetki Matrisi** tab provides automated BOLA/IDOR/privilege-escalation test
 
 ### How it works
 
-1. **Role harvesting** — `SessionHarvester` scans proxy history to detect distinct authenticated sessions and map them to role names (admin, user, guest, etc.).  Alternatively, add sessions manually in the **Sessions** context menu.
-2. **Endpoint seeding** — endpoints come from proxy history, the Burp site map, or an imported **OpenAPI 3.x spec** (`OpenApiImporter`).
+1. **Role harvesting** — `SessionHarvester` scans proxy history for distinct authenticated sessions. A role is named from a JWT role claim when there is one, otherwise `session-N`. You can also add a session from the context menu, or configure login profiles.
+2. **Endpoint seeding** — endpoints come from proxy history and the Burp site map. Logout-style endpoints are never replayed.
 3. **Matrix replay** — for each role × endpoint combination, `MultiSessionTester.replayAs` replays the request under that session's credentials.
-4. **AccessOracle verdict** — three verdict rules classify each cell:
-   - **V1** — status code differs from the owner's response → `BLOCKED`
-   - **V2** — body length diverges by more than a threshold → `SUSPICIOUS`
-   - **V3** — AI body diff comparing owner vs. target response → `ALLOWED / BLOCKED / SUSPICIOUS`
-5. **Colour-coded grid** — green (allowed), red (blocked), yellow (suspicious). Export as CSV or HTML.
+4. **AccessOracle** — each cell is `GRANTED / DENIED / ERROR`; three rules turn cells into candidate violations:
+   - **V1** — an anonymous caller is granted a protected path
+   - **V2** — a low-rank role is granted a privileged path
+   - **V3** — two identities receive the *same* object and it carries personal data (deterministic; reported as needs-review, because the matrix does not know who owns the object)
+5. **Colour-coded grid** — export as CSV or HTML.
 
 ### Running the matrix
 
-```
-Right-click a request → AppSecHunter → Sessions ▸ → Run Auth Matrix
-```
-
-Or trigger autonomously: **Settings → Authorization Matrix → Auto-run on scan**.
+The matrix runs as part of **Hepsini Tara — Tam Otomatik** (right-click a request → AppSecHunter).
 
 ### 🔐 Login Profiles (fresh sessions) *(moved here 2026-06-25)*
 
@@ -180,7 +198,7 @@ The **Yetki Matrisi** tab has a **🔐 Login Profilleri** button that opens a se
 - **Identity mapping for complex JSON logins** — banking/mobile logins often bury the identity in the body among several id/secret-looking fields (`UserName`, `CustomerId`, `ExtUPassword`, `Password`…). Two pickers let you choose exactly **which body field is `{user}`** and **which is `{pass}`**; the template is always re-derived from the immutable captured body, so switching a mapping never corrupts another field. The request-body box is large and editable for manual `{user}`/`{pass}` marking.
 - **Body-carried sessions** — when the minted token isn't an `Authorization` header but a JSON body field (e.g. Gateway `sessionToken`), capture auto-detects the empty session-carrier field and injects the token there on every replay.
 - **Actionable diagnostics** — **🔑 Test** reports HTTP status, the `Success` flag, whether the token field resolved-but-was-**empty** vs. **missing**, and a response preview; `[LoginManager]` lines go to Burp's Output (and the scan log). A single-use **OTP/STS login** capture is flagged so you grab the plain `IsStsLogin:false` login instead.
-- **Minted once per campaign** — the auth-matrix, ground-truth BOLA and agentic hunts share one 5-minute session mint (guarded on the shared `MultiSessionTester`), so 3 accounts = 3 logins, not 9.
+- **Minted once per campaign** — the auth-matrix, ground-truth BOLA and agentic hunts share one 5-minute session mint (guarded on the shared `MultiSessionTester`), so 3 accounts = 3 logins, not 9. If every profile fails, the login is **not retried** within that window unless the profiles change (repeated failed logins can lock an account).
 - Persists **directly** via `SettingsManager` — no Settings "Save" needed.
 
 ---
@@ -191,13 +209,15 @@ The ground-truth engine *(v2.1)* goes beyond blind id+1 fuzzing by building a **
 
 ### How it works
 
-1. **AccessModelBuilder — history pass** — scans proxy history for every authenticated identity (from `SessionHarvester`). An identity *owns* an object if it accessed that path/param with HTTP 200. Object type = the path segment or parameter name preceding the id.
-2. **AccessModelBuilder — active discovery** — silently re-sends owned GET requests with each session to validate the ownership map; responses now returning 401/403/404 are dropped to keep the model honest.
-3. **ScenarioAccessTester** — for every attacker A × object owned by B≠A:
-   - Replays B's request *as A* via `MultiSessionTester.replayAs`
-   - If HTTP 200 → AI `judgeAccessControl` with three inputs: *baseline* (A's own object), *manipulated* (B's foreign object as A), *negative control* (same endpoint, invalid id → expected 404/403)
-   - Only confirmed leakage is reported as **BOLA (Ground-Truth)**
-4. **Agentic mode** — `AgentPentestEngine.setAccessModel(model)` injects the full ownership map into the agent context; the ReAct agent drives multi-step cross-owner scenarios using existing `send_request / replay_as_session / compare` actions.
+1. **AccessModelBuilder — history pass** — scans proxy history for every authenticated identity (from `SessionHarvester`). An identity is *recorded as owner* of an object if it accessed that path/param with HTTP 200. This is an inference: data an identity merely viewed (shared or reference data) is recorded the same way.
+2. **AccessModelBuilder — active discovery** — re-sends those GET requests to validate the map; ones now returning 401/403/404 are dropped.
+3. **ScenarioAccessTester** — for every attacker A × object recorded under B≠A:
+   - replays B's request *as A*; skips it if an anonymous caller gets the same body (public), or if it equals the invalid-id control or A's own object;
+   - decides whether A and B are **different accounts**. One account appears as several identities whenever it has more than one live session (a second login, or a login profile for the account you browsed with), so this must be proven: A was refused another object of B · a second, known-distinct account read the same object · A's and B's own identity data is disjoint;
+   - **proven** → `BOLA (Ground-Truth)`, confirmed (the AI may still refute it); **not proven** → the pair's results are folded into one needs-review finding that says so.
+4. **Agentic mode** — `AgentPentestEngine.setAccessModel(model)` puts the same map into the agent's context; the agent can report a finding only by citing a response it obtained and compared itself.
+
+> To get confirmed cross-owner findings, configure login profiles for **at least two different accounts**.
 
 ### Running scenario tests
 
@@ -207,23 +227,24 @@ Both modes fire automatically as part of **Hepsini Tara — Tam Otomatik** (when
 Right-click a request → AppSecHunter → (via Hepsini Tara — or previously via Sessions menu)
 ```
 
-> GET-only by default. Mutating-method (POST/PUT/DELETE) replays prompt for confirmation.
+> Read-only by default (GET/HEAD/OPTIONS). With the test-environment consent POST/PUT/PATCH replays are added; a DELETE is never replayed by the matrix, cross-owner or id-swap engines.
 
 ---
 
 ## 🧠 AI Adjudication
 
-When an AI model is configured, **every candidate finding** produced by the deterministic engine and every `SUSPICIOUS` or `ALLOWED` cell in the authorization matrix is reviewed by the AI before it is reported.
+When an AI model is configured, inferential candidate findings are reviewed by the AI before they are reported.
 
 | Verdict | Action |
 |---------|--------|
 | **Confirmed** | Finding reported normally |
-| **Refuted** | Finding kept in the list, marked `[FP?]`, grayed out — not counted in totals |
-| **Uncertain** | Finding reported with a lower confidence note |
+| **Refuted** | Hidden from the Findings tab and Burp Issues; stored in the local database as a false positive |
+| **Split / uncertain** | Reported with capped confidence and a manual-review note |
+| **AI unavailable** | A finding already proven deterministically stands; any other is capped (effective severity drops) and marked "verify manually"; a candidate that *requires* confirmation stays hidden |
 
-- **Fail-open**: if the AI call fails (rate limit, offline model, timeout), the finding is reported as-is so scanning continues.
-- **Auto-on**: activates whenever `Settings → API Configuration` has a working model; no separate toggle needed.
-- **BOLA/IDOR deep compare**: `IdorModule` captures the baseline response body alongside the manipulated response; the AI receives both and decides whether the difference constitutes real cross-owner data leakage.
+- **Not put to a vote**: factual passive findings (a header is literally absent, a banner is literally present).
+- **Access-control comparisons** go through a deterministic gate first (`AIFalsePositiveFilter.accessControlGate`), with different rules for "same identity, other id" and "same request, other identity"; the AI is asked only when the gate cannot decide.
+- **Agent findings** need evidence the agent itself produced and compared; a verifier reply without a verdict counts as "not verified", never as a confirmation.
 
 ---
 
@@ -231,9 +252,9 @@ When an AI model is configured, **every candidate finding** produced by the dete
 
 Two asymmetric threats are handled differently: a **firewall** that bans your IP for a day if you exceed a session/minute rate (must be avoided *proactively*), and a **WAF** that silently drops requests for 5–15 minutes when it sees an attack pattern (can be handled *reactively*).
 
-- **One global funnel** — every target request (scan modules, agents, ambient hunter, matrix, login, baseline) goes through a single `burp.engine.SharedRateLimiter`. No more three uncoordinated limiters summing up.
+- **One global funnel** — scan modules, agents, the ambient hunter, the matrix, logins and baselines go through a single `burp.engine.SharedRateLimiter`. (Known gap: the matrix's session-keeper relogin does not yet.) Changing the limits in Settings takes effect immediately.
 - **Per-minute ceiling + jitter** — a configurable hard cap (default **100 req/min**) with per-second smoothing and randomized spacing keeps you structurally under the firewall's limit; work is never dropped, only spread over time.
-- **Reactive WAF circuit-breaker** — responses are scored (`Signals.looksLikeBlockPage` + 403/429/503); on a per-host block signal the limiter slows down, and a persistently-blocked host is cooled down (`noteResult` / `isHostBlocked`) so the rest of the campaign continues on other hosts. The silent-drop "blackhole" (HTTP 0 / ~600 s hang) is caught by a 25 s bounded send instead of stalling the whole scan.
+- **Reactive WAF circuit-breaker** — a response counts as a block signal when there is none (dropped), it stalls, it is a 429/503, or its body is a WAF block page (`Signals.looksLikeWafBlock`). A plain **403 is not a signal**: for an access-control tester it is the application correctly refusing a foreign object. After three signals the host is halted for 15 minutes so the rest of the campaign continues elsewhere. Consequence: a WAF that blocks with a bare 403 and no recognisable page is not detected by the breaker — the per-minute ceiling is the protection there. The silent-drop "blackhole" is caught by a 25 s bounded send in the deterministic engine.
 - **Volume trimming** — SQLi/XSS/GraphQL removed, directory brute-forcing off by default, AI router set to `ai` (1–3 relevant playbooks per endpoint instead of all), and preconditions gate low-yield probes. Net effect: far fewer requests, negligible detection loss.
 
 Tune from **Settings → Detection Engine**: `maxRequestsPerMinute`, `maxRequestsPerSecond`, parallelism, and agent concurrency (defaults: 100/min, 3/s, 2 parallel probes, 2 agents).
@@ -278,7 +299,7 @@ API credentials are **never hardcoded in source**. They are resolved at runtime,
    ```
    `gatewayEndpointCode` is only for gateways that expect the chat payload wrapped as `{"endpointCode": "...", "jsonData": "<payload>"}`; leave it empty to post a plain OpenAI-style body.
    `chmod 600 ~/.appsechunter/secrets.json` is recommended.
-3. **Jar-bundled `/secrets.json`** (classpath) — for **turnkey internal team distribution**: drop a `src/main/resources/secrets.json` (same schema) and build with **`./gradlew jar -PbundleSecrets=true`**; teammates get a load-and-go jar with no per-machine setup. A plain `./gradlew jar` **leaves the file out**, so a public build can never ship keys by accident. The file is also **gitignored** (`**/secrets.json`).
+3. **Jar-bundled `/secrets.json`** (classpath) — opt-in, for an internal hand-out only: put a `src/main/resources/secrets.json` (same schema as above) in place and build with `./gradlew jar -PbundleSecrets=true`. Without that flag the file is **left out of the jar**. It is gitignored (`**/secrets.json`) so it never lands in the repo.
 4. **Settings → API** in the UI — whatever you type is persisted by Burp's own extension-settings store.
 
 If none is set, the relevant field is simply blank until you fill it in. See `burp.SecretsProvider`.
@@ -296,10 +317,11 @@ If none is set, the relevant field is simply blank until you fill it in. See `bu
 2. *(optional)* **Settings → Detection Engine → Ambient card** — passive triage and the autonomous hunter are **on by default** *(2026-06-25)*; here you only tune their **budgets** (token / time / concurrency), min score, and router mode. The hunter auto-starts on load — stop it from the **Copilot panel kill switch**.
 3. **Browse the target** through Burp's proxy so requests land in the site map / history (feeds ambient triage and role harvesting).
 4. **Right-click a request → AppSecHunter →**:
-   - **Hepsini Tara — Tam Otomatik** *(recommended)* — one confirmation dialog, then the campaign fires in background threads. By default (AI-only): playbook hunt, AI site hunt, **auto auth-matrix**, AI surface discovery, **ground-truth BOLA**, **agentic BOLA**. The deterministic fast/site scans are added only if the **heuristic layer** is enabled. Auth-matrix roles + fresh login sessions are auto-minted from your login profiles; no manual session setup needed.
+   - **Hepsini Tara — Tam Otomatik** *(recommended)* — one confirmation dialog, then the campaign fires in background threads: **auto auth-matrix** and the AI-framework fingerprint always; with AI configured, the AI site hunt and one merged access-control run (single-identity IDOR, **cross-owner BOLA**, chain BOLA, **agentic pass**). The deterministic fast/site scans are added only if the **heuristic layer** is enabled. Fresh login sessions are minted from your login profiles. Launching from a request outside Burp's scope asks first.
    - **Tara — Sadece bu istek (hızlı)** — fast deterministic scan + AI playbook for the selected request only.
    - **Add Session (rol ekle — opsiyonel)** — manually add a role cookie/header to improve matrix accuracy.
-5. **Scanner toolbar** (in the Scanner tab): **🚀 Hepsini Tara** (pick a request, then fires the full campaign) · **+ New Scan** · **Scan Domain** (bulk via BulkScanPanel) · **Close Tab**.
+   - **Login isteği olarak kaydet** — store the selected request as a login for session renewal.
+5. **Scanner toolbar** (in the Scanner tab): **🚀 Hepsini Tara** (pick a request, then fires the full campaign) · **+ New Scan** · **Scan Domain** · **Close Tab**.
 6. Watch progress in **Detection** (per-run sub-tabs, live Active Tests table, counters, request/response preview). Findings collect in **Findings** and Burp **Issues**.
 7. **Yetki Matrisi** tab: review the colour-coded role × endpoint grid; export as CSV or HTML.
 8. **Copilot** tab: act on Opportunities, watch the hunter's budget meter / kill switch, ask endpoint-specific questions.
@@ -307,11 +329,10 @@ If none is set, the relevant field is simply blank until you fill it in. See `bu
 ### Context menu *(v2.1 — menu-v5)*
 ```
 AppSecHunter ▸
-├─ Hepsini Tara — Tam Otomatik     ← recommended; fires everything in background (one confirm)
-│                                     fast scan + playbook + site + auth-matrix
-│                                     + scenario BOLA + agentic BOLA (AI items need AI config)
-├─ Tara — Sadece bu istek (hızlı)  ← fast det + AI playbook for this request only
-└─ Add Session (rol ekle — opsiyonel) ← add a role for matrix accuracy
+├─ Hepsini Tara — Tam Otomatik     ← recommended; fires the campaign in background (one confirm)
+├─ Tara — Sadece bu istek (hızlı)  ← AI playbook (+ deterministic scan if the heuristic layer is on)
+├─ Add Session (rol ekle — opsiyonel) ← add a role for matrix accuracy
+└─ Login isteği olarak kaydet      ← store this request as a login for session renewal
 ```
 
 ---
@@ -322,7 +343,7 @@ AppSecHunter ▸
 |-----|-------------|
 | **Scanner** | Interactive per-request scan tabs + AI chat |
 | **Detection** | Live, persistent per-run view: stages, Active Tests table, B-series probe results, request/response preview |
-| **Findings** | Global de-duplicated findings list; AI-adjudicated items flagged; PoC, export, false-positive marking |
+| **Findings** | Global de-duplicated findings list; needs-review leads flagged; reproduction note, evidence bundle, SARIF export, false-positive marking |
 | **Yetki Matrisi** | Authorization Matrix — role × endpoint colour-coded grid; CSV/HTML export; **🔐 Login Profilleri** button (fresh-session login profiles, moved here 2026-06-25) |
 | **Copilot** | Ambient Opportunities feed, context-aware chat, hunter kill switch + budget meter |
 | **Settings** | AI provider, Detection Engine, Ambient Copilot, Authorization Matrix configuration |
@@ -356,19 +377,15 @@ Every provider returns the same internal shape, so all features (agent, playbook
 - **Fast model** (optional separate small/fast model) + engine max tokens (default 512).
 - **Rate limiting** — `maxRequestsPerMinute` (default **100**), `maxRequestsPerSecond` (default **3**), **parallel probes** (default **2**), **agent concurrency** (default **2**). These are the WAF/FW knobs (see [WAF/FW evasion](#-waffw-evasion-min-istek-maks-bulgu)).
 - **Max endpoints** per Whole Site + History scan (default 40).
-- **AI-only by default** — `heuristicScanEnabled = false` (no deterministic OWASP-module barrage) and `contentDiscoveryEnabled = false` (no `/logs`,`/api` directory brute-forcing). Flip either to add that layer. The access-control layer (matrix + BOLA + ownership-aware IDOR) runs regardless.
+- **AI-only by default** — `heuristicScanEnabled = false` (no deterministic OWASP-module barrage) and `contentDiscoveryEnabled = false` (no path discovery, no AI-proposed endpoint probing). `contentDiscoveryEnabled` has no UI switch yet. The matrix runs regardless; cross-owner BOLA and the IDOR pass run with AI configured.
 - **When the heuristic layer *is* on, all modules are always-on** *(2026-06-25)* — the per-module checkboxes, the **intrusive** tests (Brute Force / File Upload / Active SSRF / Command-timing), the **deep-AI pass**, and the old **Safe / Balanced / Aggressive** mode buttons were removed; intrusive tests are gated only by the per-scan confirmation dialog.
 
-**Authorization Matrix** (Settings → Authorization Matrix)
-- **Auto-harvest roles** from proxy history on/off.
-- **AccessOracle rules**: enable/disable V1 (status), V2 (body length), V3 (AI diff) independently.
-- **Mutating-method consent**: prompt before replaying POST/PUT/DELETE.
-- **OpenAPI spec path**: point to a local `.json` or `.yaml` to pre-seed endpoints.
+**Authorization Matrix** — there is no separate settings section. Roles are harvested automatically; login profiles are managed from the **Yetki Matrisi** tab; state-changing replays are governed by the per-scan test-environment consent.
 
 **🛰️ Ambient Security Copilot** (Settings → Detection Engine → Ambient card)
 - Passive triage, the autonomous hunter, **scope-only** and the **shared rate limiter** are **always-on** *(2026-06-25)* — their on/off checkboxes were removed. Stop the hunter at runtime from the **Copilot panel kill switch**.
-- **Opportunity min score** (default 35), **concurrency**, **token budget**, **time budget** (minutes), and **playbook router mode** (`all` / `heuristic` / `ai`) remain tunable here.
-- **Playbooks**: bundled set ships in the jar; enable external loading for custom `*.md` overrides.
+- **Opportunity min score** (default 35), **concurrency**, **token budget**, **time budget** (minutes; both budgets default to 0 = unlimited), and **playbook router mode** (`all` / `heuristic` / `ai`) remain tunable here.
+- **Playbooks**: the bundled set ships in the jar. Loading external `*.md` playbooks is implemented but has no UI switch yet.
 
 ---
 
@@ -378,7 +395,7 @@ Every provider returns the same internal shape, so all features (agent, playbook
 src/main/java/burp/
 ├── BurpExtender.java            # entry point, tabs, context menu
 ├── ScanManager.java             # orchestration (fast / staged / site / history / auth-matrix), AI adjudication
-├── QwenAPIClient.java           # OpenAI-compatible AI client (cloud/local)
+├── AiApiClient.java             # OpenAI-compatible AI client (hosted / local / gateway)
 ├── Settings.java / SettingsPanel.java / SettingsManager.java
 ├── SecretsProvider.java         # env → ~/.appsechunter/secrets.json → jar-bundled /secrets.json
 ├── FindingsPanel.java / DetectionRunView.java
@@ -399,8 +416,8 @@ src/main/java/burp/
 │   ├── LoginProfileBuilder.java #   pure-logic: draft profile, field mapping, token JSON-path + body-carried detect
 │   └── LoginManager.java        #   mints fresh sessions per scan; rich test diagnostics
 │
-├── spec/                        # NEW v2
-│   └── OpenApiImporter.java     #   parse OpenAPI 3.x specs → endpoint seed list
+├── spec/
+│   └── SyntheticHttpRequestResponse.java  # a request/response built by the tool (fresh-session replays)
 │
 ├── ai/                          # AI adjudication layer
 │   ├── AIFalsePositiveFilter.java  # reused as adjudicator for all findings + matrix cells
@@ -413,10 +430,12 @@ src/main/java/burp/
 │   ├── TestSink.java / Baseline.java / Signals.java / Probe.java / RequestKit.java
 │   ├── JsonIds.java             #   NEW — nested/array JSON id extraction for IDOR/BOLA
 │   ├── EndpointKey.java         #   endpoint-template dedup (collapse id-variants)
+│   ├── MethodPolicy.java        #   the one rule for which HTTP methods an engine may send
+│   ├── ReplayVerifier.java      #   reproducibility re-check of a finding's evidence bundle
+│   ├── ScanMarker.java / TaggingCallbacks.java  # identifying header on this extension's own requests
 │   └── modules/                 #   (InjectionModule + GraphQL removed — Burp covers SQLi/XSS)
 │       ├── IdorModule.java          # ownership-aware + nested-JSON + AI body-diff
 │       ├── AccessControlModule.java
-│       ├── MassAssignmentModule.java
 │       ├── CaptchaBypassModule.java
 │       ├── MisconfigModule.java
 │       ├── SsrfRedirectModule.java
@@ -433,22 +452,60 @@ src/main/java/burp/
 │   ├── OpportunityQueue.java / Opportunity.java
 │   ├── SiteAgentOrchestrator.java / BackgroundHunter.java
 │
-├── engine/                      # AgentPentestEngine (ReAct) + SharedRateLimiter (global WAF/FW funnel)
-├── recon/                       # NEW — AiEndpointDiscoverer, ForcedBrowser, ParamMiningTester (surface + hidden params)
-├── i18n/                        # NEW — I18n catalog (~460 keys, TR/EN) + I18nUI + Glyphs
+├── engine/                      # AgentPentestEngine (ReAct) + SharedRateLimiter (global WAF/FW funnel) + RunControl (stop signal)
+├── report/                      # ReproStep/ReproExporter (curl, HAR), Standards (CVSS/OWASP/WSTG), SarifWriter, DOCX report
+├── recon/                       # AiEndpointDiscoverer (behind contentDiscoveryEnabled), AiFrameworkProbe
+├── i18n/                        # I18n catalog (800+ keys, TR/EN) + I18nUI + Glyphs
 ├── playbook/                    # Playbook, PlaybookLibrary, PlaybookRouter (+ resources/playbooks/*.md)
-├── api/ChainAttackDetector.java
-├── businesslogic/WorkflowAnalyzer.java
-└── PoCGenerator.java / FilterEngine.java / ColorScheme.java
+└── PoCGenerator.java (reproduction note) / FilterEngine.java / ColorScheme.java
 
 src/main/resources/
-├── secrets.json                 # OPTIONAL bundled keys (gitignored; for internal team distribution)
+├── secrets.json                 # OPTIONAL (gitignored); packaged only with -PbundleSecrets=true
 └── playbooks/*.md               # editable agentic playbooks
 ```
 
 ---
 
 ## 📝 Changelog
+
+### Unreleased — provider layer
+
+**Added**
+- **Anthropic (Claude) native support** through the Messages API (`x-api-key`, system prompt as a top-level field, thinking blocks dropped, `refusal` surfaced as an error).
+- **Provider presets**: OpenAI, Anthropic, Google Gemini, Azure OpenAI, OpenRouter, Mistral, DeepSeek, Groq, Together, xAI, LiteLLM proxy, vLLM server, Custom; local presets now include vLLM and LiteLLM. The chosen preset is saved and decides the request format and key header.
+- **Secret masking before cloud calls** (on by default): auth/cookie header values, JWTs, API keys, Turkish national IDs, TR IBANs and Luhn-valid card numbers become stable placeholders and are restored in the answer.
+- Automatic fallback for newer OpenAI models that reject `max_tokens` or a custom `temperature`.
+- Gateway URL and token URL fields in Settings; `gatewayApiUrl`, `gatewayTokenUrl`, `gatewayModel`, `gatewayEndpointCode` in `secrets.json` / `APPSEC_GW_*` env vars.
+
+**Changed**
+- Enterprise gateway: the token URL, model and payload envelope are no longer hardcoded. The envelope is only used when `gatewayEndpointCode` is set.
+- The model list refresh in Settings no longer changes the live client before Save.
+
+---
+
+### 2026-11 — Evidence output · full audit · fix cycle
+
+**Added**
+- **Reproduction bundle** on IDOR/BOLA findings — the ordered proof transactions (owner / attack / control), exportable to Repeater, `curl` or HAR (`burp.report.ReproStep`, `ReproExporter`).
+- **Standards tags + SARIF** — CVSS 3.1 vector, OWASP API Top-10 (2023) and WSTG id per finding; SARIF 2.1.0 export (`Standards`, `SarifWriter`).
+- **Scan marker** — an identifying header on this extension's own requests (`ScanMarker`, `TaggingCallbacks`).
+- **AI-framework fingerprint** — Langflow / Flowise / LangServe / Ollama, with plain GETs only (`AiFrameworkProbe`).
+- **Agent** — per-class technique notes in the system prompt (`AttackTechniques`); a pre-flight gate that skips dead or blocked endpoints before any request or LLM call.
+- **Reproducibility check** — a finding's evidence bundle is re-sent before it is reported as confirmed (`ReplayVerifier`); results that do not reproduce are surfaced as needs-review.
+
+**Removed**
+- Features that could not work as shipped: the chain-attack engine and the AI workflow analyzer (their requests were malformed, and repaired as written they would have replayed captured POSTs), the OpenAPI importer (never wired), the Mass Assignment module (disabled, no switch), guided mode (never called), and two dead scan paths with the path wordlist and parameter-mining probes only they used.
+- The PoC generator's generic attack templates and its "exploit" prompt. "Generate PoC" now produces a reproduction note from the recorded requests, with credentials stripped.
+- Thirteen documents describing versions 1.x–3.0 of a UI that no longer exists.
+
+**Fixed (audit of the whole code base)**
+- *Safety*: read-only mode is read-only (`MethodPolicy`); a DELETE is never replayed; Copilot actions use the same consent as the menu; `contentDiscoveryEnabled` is honoured; the settings panel no longer repoints the AI client at the hosted endpoint; credentials are redacted from the Copilot / PoC / workflow prompts; `secrets.json` is no longer packaged by default.
+- *Detection*: a 403 is not a WAF signal; the access-control gate distinguishes id-swap from session-swap (the matrix refuted its own true positives); cross-owner findings require proof of two different accounts (an account reading its own data was reported as confirmed BOLA); dead-session detection no longer matches healthy JSON; classification is locale-independent and matches whole words.
+- *Earlier additions corrected*: the known-exploited list keeps only CISA-KEV-verified entries; the AI-framework probe states a vulnerability only for a confirmed affected version and no longer rates every fingerprint High.
+- *UI / state*: findings panel list desync, loss on language switch, selection stealing; false positives stored as true positives; Stop reaches every engine; end-of-run summaries count surfaced findings; the background hunter no longer marks skipped endpoints "clean".
+- *Agent / logins*: an agent finding needs evidence it produced and compared; failed logins are not retried in a loop; a multi-step login stops at the first failed step.
+
+---
 
 ### 2026-06 → 2026-07 — Access-control focus · WAF-aware · banking login profiles
 
@@ -496,7 +553,7 @@ src/main/resources/
 - `ScenarioAccessTester` — cross-owner replay (attacker A tries object owned by B≠A), negative control (invalid id), AI `judgeAccessControl` with three-way comparison. Finding: **BOLA (Ground-Truth)**. Cap: 80 tests.
 - `ScanManager.runScenarioAccessHunt` — RECON (harvest → validate → build model → log summary) → EXECUTE → REPORT (deduped). GET-only unless `includeMutating` consented.
 - `AgentPentestEngine.setAccessModel(model)` — injects full ownership map into agent context; ReAct agent drives provable cross-owner / multi-step scenarios via existing actions.
-- `ScanManager.runAgenticAccessHunt` — harvest + validate → register sessions into `MultiSessionTester` → build model → run agentic driver.
+- `ScanManager.runAgenticAccessHunt` — harvest + validate → register sessions into `MultiSessionTester` → build model → run agentic driver. *(Later folded into `runScenarioAccessHunt`; the stand-alone method was removed in 2026-11.)*
 
 **One-click "Hepsini Tara" (menu-v5)**
 - Context menu consolidated to **3 items** in a single `AppSecHunter ▸` submenu: *Hepsini Tara*, *Sadece bu istek*, *Add Session*.
@@ -519,7 +576,7 @@ src/main/resources/
 - `SessionHarvester` auto-discovers roles from proxy history (no manual session setup needed).
 - `AccessOracle` V1 (status diff) / V2 (body-length diff) / V3 (AI body diff) verdict rules.
 - Colour-coded **Yetki Matrisi** tab + CSV/HTML export. `ScanManager.runAuthMatrix`.
-- `OpenApiImporter` (`burp/spec`) parses OpenAPI 3.x specs → endpoint seed list.
+- `OpenApiImporter` (`burp/spec`) parses OpenAPI 3.x specs → endpoint seed list. *(Never wired to the UI; removed in 2026-11.)*
 - Mutating-method (POST/PUT/DELETE) consent dialog before replaying.
 
 **Report-Reproduction Probes (B-series)**
@@ -548,7 +605,7 @@ src/main/resources/
 - **Security Assistant** chatbot; simplified 2-item context menu.
 
 ### v1.1.0 (2025)
-- Chain Attack engine, business-logic testing, thread-safety improvements.
+- Chain Attack engine, business-logic testing, thread-safety improvements. *(The chain engine was removed in 2026-11.)*
 
 ### v1.0.0 (2024)
 - Initial AI-powered scanning release.
@@ -556,8 +613,10 @@ src/main/resources/
 ---
 
 ## 🔐 Security & privacy
-- With a **local model**, no scan data leaves your machine.
-- Scan results are stored locally (SQLite); API keys are kept in Burp's preferences.
+- With a **local model**, AI calls go only to the local endpoint you configured.
+- With a hosted provider, prompts contain request/response excerpts from the target. Credentials (cookies, bearer tokens, API keys, passwords) are stripped from the Copilot, PoC and workflow prompts; the agent's own prompts are **not yet redacted**.
+- Scan results are stored locally in SQLite (`~/.burp_ai_scanner.db`, one file for all engagements); API keys and login profiles are kept in Burp's preferences in plain text.
+- Every request this extension sends carries an identifying header (`X-AppSecHunter-Scan`, switchable in Settings) so the target's defenders can tell authorized test traffic from an attack.
 - Only run active scans against authorized targets.
 
 ---

@@ -62,6 +62,30 @@ public final class Signals {
         return body != null && BLOCK_PAGE.matcher(body).find();
     }
 
+    /** Wording that only a WAF / security gateway / CDN edge produces — NOT an application's own
+     *  authorization denial ("access denied", "you do not have permission…"), which is the normal, correct
+     *  answer to an access-control test. */
+    private static final Pattern WAF_BLOCK = Pattern.compile(
+            "(request (was |has been )?(blocked|rejected)|the requested url was rejected|"
+            + "this request (has been|was) blocked|web application firewall|mod_?security|"
+            + "blocked by (our|the|your) (security|firewall|waf|network)|denied by (policy|the waf)|"
+            + "your (request|ip address)( has been| was| is)? (blocked|flagged|banned)|"
+            + "attention required|error 1020|cf-ray|secure entry server|©\\s*citrix|"
+            + "this website is using a security service to protect|"
+            + "potentially (dangerous|malicious) (request|content|input)|"
+            + "your support id is|incident id|incapsula|akamai reference|reference&#32;&#35;|reference #\\d)",
+            Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Is this body a WAF / security-gateway BLOCK page? Stricter than {@link #looksLikeBlockPage}: it
+     * deliberately does not match an application's own "access denied" page. Use this to decide that the
+     * target's defences are reacting to the scan (circuit breaker); use {@link #looksLikeBlockPage} to
+     * decide that a response is not real application content (finding suppression).
+     */
+    public static boolean looksLikeWafBlock(String body) {
+        return body != null && WAF_BLOCK.matcher(body).find();
+    }
+
     /**
      * Image / font / audio / video only. Use this (NOT {@link #isBinaryOrImageType}) for access-control
      * decisions: a chart/avatar image is public, but a PDF/ZIP/octet-stream export CAN be sensitive
@@ -69,7 +93,7 @@ public final class Signals {
      */
     public static boolean isImageOrMediaType(String contentTypeOrMime) {
         if (contentTypeOrMime == null) return false;
-        String t = contentTypeOrMime.toLowerCase();
+        String t = contentTypeOrMime.toLowerCase(java.util.Locale.ROOT);
         return t.contains("image/") || t.equals("image") || t.contains("font/") || t.contains("/font")
                 || t.contains("application/font") || t.contains("video/") || t.contains("audio/")
                 || t.equals("png") || t.equals("jpeg") || t.equals("gif") || t.equals("svg");
@@ -78,7 +102,7 @@ public final class Signals {
     /** True if a Content-Type / inferred-mime string denotes an image or opaque binary (not a JSON/HTML object). */
     public static boolean isBinaryOrImageType(String contentTypeOrMime) {
         if (contentTypeOrMime == null) return false;
-        String t = contentTypeOrMime.toLowerCase();
+        String t = contentTypeOrMime.toLowerCase(java.util.Locale.ROOT);
         return t.contains("image/") || t.equals("image") || t.contains("application/octet-stream")
                 || t.contains("application/pdf") || t.contains("video/") || t.contains("audio/")
                 || t.contains("font/") || t.contains("application/zip") || t.contains("application/x-")
@@ -89,7 +113,7 @@ public final class Signals {
     public static String contentTypeOf(String joinedHeaders) {
         if (joinedHeaders == null) return "";
         for (String line : joinedHeaders.split("\n")) {
-            String l = line.trim().toLowerCase();
+            String l = line.trim().toLowerCase(java.util.Locale.ROOT);
             if (l.startsWith("content-type:")) return l.substring(13).trim();
         }
         return "";
@@ -129,7 +153,7 @@ public final class Signals {
             int scriptClose = lastIndexOfIgnoreCase(body, "</script", idx);
             if (scriptClose < scriptOpen) {
                 int tagEnd = body.indexOf('>', scriptOpen);
-                String tag = (tagEnd > scriptOpen ? body.substring(scriptOpen, tagEnd) : "").toLowerCase();
+                String tag = (tagEnd > scriptOpen ? body.substring(scriptOpen, tagEnd) : "").toLowerCase(java.util.Locale.ROOT);
                 if (tag.contains("application/json") || tag.contains("__next_data__")
                         || tag.contains("application/ld+json") || tag.contains("text/template")
                         || tag.contains("text/x-template")) {
@@ -141,7 +165,7 @@ public final class Signals {
     }
 
     private static int lastIndexOfIgnoreCase(String hay, String needle, int from) {
-        return hay.toLowerCase().lastIndexOf(needle.toLowerCase(), from);
+        return hay.toLowerCase(java.util.Locale.ROOT).lastIndexOf(needle.toLowerCase(java.util.Locale.ROOT), from);
     }
 
     public static double lengthDeltaRatio(int baseLen, int len) {
@@ -153,18 +177,18 @@ public final class Signals {
     /** Header present (case-insensitive, "name:" prefix). */
     public static boolean hasHeader(List<String> headers, String name) {
         if (headers == null) return false;
-        String n = name.toLowerCase() + ":";
+        String n = name.toLowerCase(java.util.Locale.ROOT) + ":";
         for (String h : headers) {
-            if (h.toLowerCase().startsWith(n)) return true;
+            if (h.toLowerCase(java.util.Locale.ROOT).startsWith(n)) return true;
         }
         return false;
     }
 
     public static String headerValue(List<String> headers, String name) {
         if (headers == null) return null;
-        String n = name.toLowerCase() + ":";
+        String n = name.toLowerCase(java.util.Locale.ROOT) + ":";
         for (String h : headers) {
-            if (h.toLowerCase().startsWith(n)) {
+            if (h.toLowerCase(java.util.Locale.ROOT).startsWith(n)) {
                 int c = h.indexOf(':');
                 return c >= 0 ? h.substring(c + 1).trim() : "";
             }

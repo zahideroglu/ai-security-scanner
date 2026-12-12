@@ -131,7 +131,7 @@ public class AccessControlModule implements ScanModule {
 
     private boolean looksLikeLogin(String body) {
         if (body == null) return false;
-        String b = body.toLowerCase();
+        String b = body.toLowerCase(java.util.Locale.ROOT);
         return b.contains("type=\"password\"") || b.contains("name=\"password\"")
                 || b.contains(">sign in") || b.contains(">log in")
                 || b.contains("oturum aç") || b.contains("giriş yap")
@@ -142,7 +142,7 @@ public class AccessControlModule implements ScanModule {
     private String forgeNoneJwt(String authHeader) {
         try {
             String tok = authHeader.trim();
-            if (tok.toLowerCase().startsWith("bearer ")) tok = tok.substring(7).trim();
+            if (tok.toLowerCase(java.util.Locale.ROOT).startsWith("bearer ")) tok = tok.substring(7).trim();
             String[] parts = tok.split("\\.");
             if (parts.length < 2) return null;
             String newHeader = Base64.getUrlEncoder().withoutPadding()

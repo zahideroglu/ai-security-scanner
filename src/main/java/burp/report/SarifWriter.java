@@ -130,7 +130,7 @@ public final class SarifWriter {
     private static String level(Finding f) {
         String s = f.getEffectiveSeverity();
         if (s == null) return "note";
-        switch (s.trim().toLowerCase()) {
+        switch (s.trim().toLowerCase(java.util.Locale.ROOT)) {
             case "critical":
             case "high":   return "error";
             case "medium": return "warning";

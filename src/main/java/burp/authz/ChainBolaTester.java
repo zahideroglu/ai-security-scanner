@@ -135,12 +135,15 @@ public class ChainBolaTester {
         Set<String> chainSeen = new LinkedHashSet<>();
         int chains = 0;
         for (Inject c : consumers) {
+            if (burp.engine.RunControl.stopped(l)) break;           // Stop pressed / extension unloading
             if (chains >= MAX_CHAINS) {
                 if (l != null) l.onStageProgress(DetectionStage.EXECUTE,
                         "Zincir-BOLA sınırı (" + MAX_CHAINS + ") — kalanlar atlandı");
                 break;
             }
-            if (!includeMutating && !isGet(c.req)) continue;      // read-only unless test-env affirmed
+            // The consumer is re-sent with an injected (swapped) id: safe reads always, POST only with the
+            // test-environment consent, PUT/PATCH/DELETE never (burp.scan.MethodPolicy).
+            if (!burp.scan.MethodPolicy.idSwapAllowed(methodOf(c.req), includeMutating)) continue;
             if (oracle.isBenignPath(pathOf(c.req))) continue;     // login/captcha/token/health… not a target
             List<Produced> vals = produced.get(c.name);
             if (vals == null) continue;                            // no producer for this consumer's id-name
@@ -182,6 +185,11 @@ public class ChainBolaTester {
 
             // Baseline: same consumer as B, UNCHANGED (B's own view of this endpoint).
             IHttpRequestResponse baseResp = send(c.req.getRequest(), c.req, b);
+            // The foreign-owner test below compares against this body, so it must be a REAL granted object.
+            // When B is denied on the unchanged consumer (it carried someone else's id) but granted with the
+            // injected value, the plain reading is that the injected value is B's OWN — and against a 403/404
+            // body every identity field of B's own record would look "foreign". Not provable → not a finding.
+            if (baseResp == null || oracle.verdict(baseResp.getResponse()) != AuthMatrix.Verdict.GRANTED) continue;
             String baseBody = bodyOf(baseResp);
             // Negative control: consumer with a definitely-invalid id, as B (proves the id is honoured).
             IHttpRequestResponse negResp = (invalid == null) ? null : send(invalid, c.req, b);
@@ -325,8 +333,10 @@ public class ChainBolaTester {
         for (Map.Entry<String, List<IHttpRequestResponse>> e : producerEps.entrySet()) {
             String name = e.getKey();
             for (IHttpRequestResponse p : e.getValue()) {
-                if (ran >= MAX_LIVE_PRODUCERS) return;
-                if (!includeMutating && !isGet(p)) continue;      // a create/POST producer is state-changing
+                if (ran >= MAX_LIVE_PRODUCERS || burp.engine.RunControl.stopped(l)) return;
+                // A live producer is re-sent as-is: safe reads always; a create/POST producer only with the
+                // test-environment consent; PUT/PATCH/DELETE never.
+                if (!burp.scan.MethodPolicy.idSwapAllowed(methodOf(p), includeMutating)) continue;
                 if (oracle.isBenignPath(pathOf(p))) continue;
                 ran++;
                 String v = runProducerLive(p, a, name);           // prerequisite-gated fresh value
@@ -504,6 +514,10 @@ public class ChainBolaTester {
             return m == null || m.getResponse() == null ? ""
                     : String.join("\n", helpers.analyzeResponse(m.getResponse()).getHeaders());
         } catch (Exception e) { return ""; }
+    }
+
+    private String methodOf(IHttpRequestResponse h) {
+        try { return helpers.analyzeRequest(h).getMethod(); } catch (Exception e) { return ""; }
     }
 
     private boolean isGet(IHttpRequestResponse h) {

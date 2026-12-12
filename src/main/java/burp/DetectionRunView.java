@@ -14,16 +14,13 @@ import java.awt.*;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * One detection run rendered as a panel (shown as a sub-tab inside
  * {@link DetectionPanel}). Holds the 7-stage strip, an "Active Tests" table,
  * and a log. Implements {@link StageListener}: the pipeline's worker thread
- * calls in here; Swing mutation is marshalled to the EDT; the only blocking
- * call ({@link #awaitApproval}) blocks the worker thread (never the EDT).
+ * calls in here; Swing mutation is marshalled to the EDT.
  *
  * @author Zahid Eroglu
  */
@@ -39,7 +36,6 @@ public class DetectionRunView extends JPanel implements StageListener {
         return Glyphs.emojiOk() ? emoji : "";
     }
 
-    private volatile boolean guided = false;
     private volatile boolean running = false;
     private volatile boolean aborted = false;
     // True when this view hosts MULTIPLE pipeline runs (site scan, or a playbook hunt that runs several
@@ -50,7 +46,6 @@ public class DetectionRunView extends JPanel implements StageListener {
 
     private final Map<DetectionStage, JLabel> stageLabels = new EnumMap<>(DetectionStage.class);
     private final JTextArea logArea = new JTextArea();
-    private final JButton approveBtn = I18nUI.text(new JButton(), "run.btn.approve");
     private final JButton abortBtn = I18nUI.text(new JButton(), "run.btn.abort");
     private final JLabel targetLabel = I18nUI.text(new JLabel(), "run.notRunYet");
     private final JLabel statusLabel = new JLabel(" ");
@@ -103,7 +98,6 @@ public class DetectionRunView extends JPanel implements StageListener {
     private JTextArea reqArea;
     private JTextArea respArea;
 
-    private final BlockingQueue<Boolean> gate = new ArrayBlockingQueue<>(1);
 
     public DetectionRunView() {
         setLayout(new BorderLayout(8, 8));
@@ -189,33 +183,21 @@ public class DetectionRunView extends JPanel implements StageListener {
         add(center, BorderLayout.CENTER);
 
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 8));
-        approveBtn.setEnabled(false);
         abortBtn.setEnabled(false);
-        approveBtn.addActionListener(e -> {
-            approveBtn.setEnabled(false);
-            gate.offer(Boolean.TRUE);
-        });
-        abortBtn.addActionListener(e -> {
-            approveBtn.setEnabled(false);
-            aborted = true;
-            gate.offer(Boolean.FALSE);
-        });
-        buttons.add(approveBtn);
+        abortBtn.addActionListener(e -> aborted = true);
         buttons.add(abortBtn);
         add(buttons, BorderLayout.SOUTH);
     }
 
-    public void startRun(String targetUrl, boolean guided) {
-        this.guided = guided;
+    public void startRun(String targetUrl) {
         this.running = true;
         this.aborted = false;
         this.multiRun = false; // single pipeline → its REPORT marks the run finished
         this.runTag = deriveTag(targetUrl);
-        gate.clear();
         targetLabel.setText(I18n.t("run.target", targetUrl));
-        statusLabel.setText(guided ? I18n.t("run.mode.guided") : I18n.t("run.mode.auto"));
+        statusLabel.setText(I18n.t("run.mode.auto"));
         logArea.setText("");
-        ScanLogger.get().banner(runTag, "RUN START: " + targetUrl + (guided ? " (rehberli)" : " (otomatik)"));
+        ScanLogger.get().banner(runTag, "RUN START: " + targetUrl);
         appendLog(Glyphs.clean("📝 Kayıt: " + ScanLogger.get().currentFilePath()));
         clearTests();
         resetCounters();
@@ -224,8 +206,6 @@ public class DetectionRunView extends JPanel implements StageListener {
         for (DetectionStage st : DetectionStage.values()) {
             setStage(st, "⏳");
         }
-        approveBtn.setVisible(guided);
-        approveBtn.setEnabled(false);
         I18nUI.text(abortBtn, "run.btn.abort");
         abortBtn.setEnabled(true);
     }
@@ -295,7 +275,7 @@ public class DetectionRunView extends JPanel implements StageListener {
             if (mr != null && mr < testsModel.getRowCount()) {
                 testsModel.setValueAt(status, mr, 5);
             }
-            if (status != null && status.toLowerCase().startsWith("error")) {
+            if (status != null && status.toLowerCase(java.util.Locale.ROOT).startsWith("error")) {
                 errorCount++;
             }
             String desc = rowIdToDesc.get(rowId);
@@ -339,7 +319,7 @@ public class DetectionRunView extends JPanel implements StageListener {
             if (lastTestRow >= 0 && lastTestRow < testsModel.getRowCount()) {
                 testsModel.setValueAt(status, lastTestRow, 5);
             }
-            if (status != null && status.toLowerCase().startsWith("error")) {
+            if (status != null && status.toLowerCase(java.util.Locale.ROOT).startsWith("error")) {
                 errorCount++;
             }
             updateCounter();
@@ -409,7 +389,6 @@ public class DetectionRunView extends JPanel implements StageListener {
             this.aborted = false;
             this.running = true;
             this.multiRun = true; // many endpoints, each with its own REPORT → only siteDone() finishes the run
-            this.guided = false;
             this.runTag = deriveTag(host);
             targetLabel.setText(I18n.t("run.siteScan", host));
             statusLabel.setText(I18n.t("run.endpointsScanned", 0, total));
@@ -423,7 +402,6 @@ public class DetectionRunView extends JPanel implements StageListener {
             for (DetectionStage st : DetectionStage.values()) {
                 setStage(st, "—");
             }
-            approveBtn.setVisible(false);
             I18nUI.text(abortBtn, "run.btn.abort");
             abortBtn.setEnabled(true);
         });
@@ -484,26 +462,6 @@ public class DetectionRunView extends JPanel implements StageListener {
     // ---- StageListener ----
 
     @Override
-    public boolean awaitApproval(DetectionStage nextStage, StageResult lastResult) {
-        if (!guided) {
-            return true;
-        }
-        SwingUtilities.invokeLater(() -> {
-            statusLabel.setText(I18n.t("run.awaitingApproval", stageLabel(nextStage)));
-            setStage(nextStage, "⏸");
-            approveBtn.setEnabled(true);
-            abortBtn.setEnabled(true);
-        });
-        try {
-            Boolean go = gate.take();
-            return go != null && go;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
-    }
-
-    @Override
     public void onStageStart(DetectionStage stage) {
         SwingUtilities.invokeLater(() -> {
             statusLabel.setText(I18n.t("run.running", stageLabel(stage)));
@@ -540,7 +498,6 @@ public class DetectionRunView extends JPanel implements StageListener {
                     }
                     statusLabel.setText(I18n.t("run.site.completed", n));
                 }
-                approveBtn.setEnabled(false);
                 abortBtn.setEnabled(false);
             }
         });
@@ -551,7 +508,7 @@ public class DetectionRunView extends JPanel implements StageListener {
         public Component getTableCellRendererComponent(JTable table, Object value, boolean sel,
                 boolean focus, int row, int col) {
             Component c = super.getTableCellRendererComponent(table, value, sel, focus, row, col);
-            String s = value == null ? "" : value.toString().toLowerCase();
+            String s = value == null ? "" : value.toString().toLowerCase(java.util.Locale.ROOT);
             if (s.contains("vulnerable") || s.contains("zafiyet")) {
                 c.setForeground(new Color(0xE53935));
             } else if (s.contains("safe") || s.contains("güvenli")) {

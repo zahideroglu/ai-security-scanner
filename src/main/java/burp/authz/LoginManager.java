@@ -44,6 +44,14 @@ public class LoginManager {
         this.stderr = stderr;
     }
 
+    private burp.engine.SharedRateLimiter limiter; // optional: logins then share the global request budget
+
+    /** Route login requests through the shared limiter (they used to bypass it). Returns {@code this}. */
+    public LoginManager withLimiter(burp.engine.SharedRateLimiter limiter) {
+        this.limiter = limiter;
+        return this;
+    }
+
     /** Result of a single login attempt — for the "Test Login" UI button. */
     public static class LoginResult {
         public final boolean ok;
@@ -166,6 +174,18 @@ public class LoginManager {
             }
             log("→ " + p.roleName + " / " + label + ": HTTP " + r.status + " success=" + successFlag(r.body)
                     + (got > 0 ? " (yakalanan: " + got + ")" : ""));
+            // Stop at the first failed step. The chain used to carry on regardless, sending the later steps
+            // (e.g. the OTP completion) with empty variables — extra failed authentication attempts against
+            // the account for a login that could no longer succeed.
+            if (r.status >= 400) {
+                log("✗ " + p.roleName + " / " + label + ": HTTP " + r.status + " — zincir durduruldu (sonraki adımlar gönderilmedi).");
+                return null;
+            }
+            if (!st.captures.isEmpty() && got == 0) {
+                log("✗ " + p.roleName + " / " + label + ": bu adımdan beklenen değer(ler) yakalanamadı — zincir durduruldu "
+                        + "(sonraki adımlar boş değişkenle gönderilmedi). Yakalama JSON-yolunu kontrol edin.");
+                return null;
+            }
         }
 
         String tokenVar = p.sessionTokenVar == null ? "" : p.sessionTokenVar.trim();
@@ -230,7 +250,7 @@ public class LoginManager {
                 .replace("{pass}", p.password == null ? "" : p.password);
 
         List<String> headers = new ArrayList<>();
-        headers.add((p.method == null ? "POST" : p.method.trim().toUpperCase()) + " " + path + " HTTP/1.1");
+        headers.add((p.method == null ? "POST" : p.method.trim().toUpperCase(java.util.Locale.ROOT)) + " " + path + " HTTP/1.1");
         headers.add("Host: " + u.getHost());
         // WAF gotcha: the gateway/WAF blocks the default Java User-Agent — always send a browser UA.
         headers.add("User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36");
@@ -241,6 +261,7 @@ public class LoginManager {
         headers.add("Connection: close");
 
         byte[] req = helpers.buildHttpMessage(headers, body.getBytes("UTF-8"));
+        if (limiter != null) limiter.acquire();
         IHttpRequestResponse rr = callbacks.makeHttpRequest(svc, req);
         byte[] resp = rr.getResponse();
         if (resp == null) return new HttpResult(0, null);
@@ -269,7 +290,7 @@ public class LoginManager {
         if (u.getQuery() != null) path += "?" + u.getQuery();
 
         List<String> headers = new ArrayList<>();
-        headers.add((st.method == null ? "POST" : st.method.trim().toUpperCase()) + " " + path + " HTTP/1.1");
+        headers.add((st.method == null ? "POST" : st.method.trim().toUpperCase(java.util.Locale.ROOT)) + " " + path + " HTTP/1.1");
         headers.add("Host: " + u.getHost());
         // WAF gotcha: the gateway/WAF blocks the default Java User-Agent — always send a browser UA.
         headers.add("User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36");
@@ -282,6 +303,7 @@ public class LoginManager {
         headers.add("Connection: close");
 
         byte[] req = helpers.buildHttpMessage(headers, (body == null ? "" : body).getBytes("UTF-8"));
+        if (limiter != null) limiter.acquire();
         IHttpRequestResponse rr = callbacks.makeHttpRequest(svc, req);
         byte[] resp = rr.getResponse();
         if (resp == null) return new StepResult(0, null);
@@ -394,7 +416,9 @@ public class LoginManager {
                     cur = ((JSONObject) cur).opt(seg);
                     if (cur == null) break;
                 }
-                if (cur != null && !(cur instanceof JSONObject)) return String.valueOf(cur);
+                // An explicit JSON null is "no token", not the 4-character token "null" (it was accepted as a
+                // successful login and then every replay ran with that bogus token).
+                if (cur != null && cur != JSONObject.NULL && !(cur instanceof JSONObject)) return String.valueOf(cur);
             } catch (Exception ignore) {
             }
         }

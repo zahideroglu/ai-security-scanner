@@ -23,8 +23,6 @@ public class ScanManager {
     private PrintWriter stderr;
 
     private ResponseAnalyzer responseAnalyzer;
-    private burp.api.ChainAttackDetector chainDetector;
-    private burp.businesslogic.WorkflowAnalyzer workflowAnalyzer;
     private ExecutorService executor;
     private Map<String, ScanStatus> activeScans;
 
@@ -63,8 +61,6 @@ public class ScanManager {
         stdout.println("[Throttle] Global request cap: " + settings.getMaxRequestsPerMinute()
                 + "/min (" + settings.getMaxRequestsPerSecond() + "/s burst, jittered) — shared by all scan paths; "
                 + "WAF breaker: trip @ " + settings.getWafDetectionThreshold() + " block-signals/host");
-        this.chainDetector = new burp.api.ChainAttackDetector(callbacks, helpers, globalRateLimiter, stdout, stderr);
-        this.workflowAnalyzer = new burp.businesslogic.WorkflowAnalyzer(aiClient, helpers, stdout, stderr);
         this.executor = Executors.newFixedThreadPool(settings.getMaxConcurrent());
         this.activeScans = new ConcurrentHashMap<>();
         this.listeners = new ArrayList<>();
@@ -112,17 +108,29 @@ public class ScanManager {
         }
     }
 
-    /** Explicit two-body BOLA judgment (authz matrix V3, where bodies come from role replays). */
+    /**
+     * Two-body judgment for the authorization matrix (V3): the SAME request was replayed under two different
+     * identities, and {@code negativeControlBody} is what an anonymous caller received. This is a
+     * SESSION-SWAP comparison, so it must not go through the id-swap gate (which reads "same body" as "the
+     * caller's own data" and therefore refuted exactly the cases where a second identity received the first
+     * one's object). The session-swap judge is deterministic and needs no AI.
+     */
     private void aiJudgeAccess(Finding f, String manipulation, String baselineBody, String manipulatedBody,
                                String negativeControlBody) {
-        if (f == null || !aiReady()) return;
+        if (f == null) return;
         try {
-            burp.ai.AIFalsePositiveFilter filter =
-                    new burp.ai.AIFalsePositiveFilter(aiClient, helpers, stdout, stderr);
-            applyVerdict(f, filter.judgeAccessControlConsensus(f.getType(), manipulation, baselineBody,
-                    manipulatedBody, negativeControlBody, null));
+            burp.ai.AIFalsePositiveFilter.ValidationResult r = burp.ai.AIFalsePositiveFilter.judgeSessionSwap(
+                    baselineBody, manipulatedBody, negativeControlBody);
+            applyVerdict(f, r);
+            if (r.isValidVulnerability && r.needsManualReview) {
+                // Two identities received the same personal object. Without ownership ground truth the matrix
+                // cannot rule out a legitimately shared object, so this is a lead to verify, not a proof.
+                f.setOracleVerdict(burp.Finding.OracleVerdict.INCONCLUSIVE);
+                f.setNeedsReview(true);
+                f.setConfidence(Math.min(f.getConfidence(), 0.5));
+            }
         } catch (Exception e) {
-            // fail-open
+            // leave the finding on its deterministic matrix verdict
         }
     }
 
@@ -152,15 +160,17 @@ public class ScanManager {
                 appendAiNote(f, "AI kararsız (bölünmüş oy) — manuel inceleme önerilir: " + why);
                 return;
             }
+            // Say who decided: a deterministic rule ("Deterministik kapı: …") is not an AI opinion.
+            String who = why.startsWith("Deterministik kapı") ? "Kural" : "AI";
             f.setFalsePositive(true);
             f.setOracleVerdict(burp.Finding.OracleVerdict.REFUTED);
             if (r.confidence > 0) f.setConfidence(Math.min(f.getConfidence(), r.confidence));
-            appendAiNote(f, "AI: olası FALSE POSITIVE — " + why);
-            if (stdout != null) stdout.println("[AI] FP işaretlendi: " + f.getType() + " — " + why);
+            appendAiNote(f, who + ": olası FALSE POSITIVE — " + why);
+            if (stdout != null) stdout.println("[" + who + "] FP işaretlendi: " + f.getType() + " — " + why);
         } else {
             f.setOracleVerdict(burp.Finding.OracleVerdict.CONFIRMED);
             if (r.confidence > 0) f.setConfidence(r.confidence);
-            appendAiNote(f, "AI doğrulaması: " + why
+            appendAiNote(f, (why.startsWith("Deterministik kapı") ? "Kural değerlendirmesi: " : "AI doğrulaması: ") + why
                     + (r.exploitability != null && !r.exploitability.isEmpty()
                     ? " (exploitability: " + r.exploitability + ")" : ""));
             if (r.needsManualReview) appendAiNote(f, "AI: manuel inceleme önerilir");
@@ -170,7 +180,7 @@ public class ScanManager {
     /** Deterministic, factual passive findings the AI must NOT be allowed to flip to false-positive. */
     private boolean isFactualPassiveType(String type) {
         if (type == null) return false;
-        String t = type.toLowerCase();
+        String t = type.toLowerCase(java.util.Locale.ROOT);
         return t.contains("security misconfiguration")     // missing headers / cookie flags
                 || t.contains("information disclosure")     // server/x-powered-by banner, stack trace
                 || t.contains("transport security")         // http->https
@@ -192,9 +202,23 @@ public class ScanManager {
      * Sends a few extra requests — call it on explicit user action only, never passively.
      */
     public Finding verifyIdorCandidate(IHttpRequestResponse seed) {
+        return verifyIdorCandidate(seed, false);
+    }
+
+    /**
+     * @param testEnvConsent the user affirmed a test environment for this scan. Without it ONLY safe reads
+     *        (GET/HEAD/OPTIONS) are id-swapped; with it POST is included too (gateway/RPC-style read APIs).
+     *        PUT/PATCH/DELETE are never id-swapped — see {@link burp.scan.MethodPolicy}. This check sits here,
+     *        before any request is built or sent, so no caller can bypass it.
+     */
+    public Finding verifyIdorCandidate(IHttpRequestResponse seed, boolean testEnvConsent) {
         if (seed == null) return null;
         try {
-            burp.scan.Baseline b = burp.scan.Baseline.capture(callbacks, helpers, seed, globalRateLimiter);
+            if (!burp.scan.MethodPolicy.idSwapAllowed(helpers.analyzeRequest(seed).getMethod(), testEnvConsent)) {
+                return null;                                // read-only guarantee: never re-send a write
+            }
+            burp.scan.Baseline b = burp.scan.Baseline.capture(
+                    callbacks, helpers, seed, globalRateLimiter, testEnvConsent);
             burp.scan.modules.IdorModule mod = new burp.scan.modules.IdorModule();
             if (!mod.appliesTo(b)) return null;            // no numeric path seg / id param → nothing to test
             java.util.List<burp.scan.Probe> probes = mod.plan(b, settings);
@@ -211,13 +235,29 @@ public class ScanManager {
             }
             java.util.List<Finding> fs = mod.judge(b, results);
             if (fs == null || fs.isEmpty()) return null;   // deterministic guards dropped it (public / own data)
-            Finding f = fs.get(0);
-            f.setAffectedUrl(b.url);
-            try { f.setHttpRequest(new String(seed.getRequest(), "UTF-8")); } catch (Exception ignore) {}
-            aiJudge(f, seed);                              // AI confirm/refute + suppress-unless-confirmed flag
-            if (shouldSuppress(f)) return null;            // AI refuted / unavailable / undecided → not proven
-            independentSecondPass(f);                      // decoupled re-verification: CONFIRMED vs NEEDS-REVIEW
-            return f;
+            // The judge compares against the caller's OWN response. A synthetic (fresh-session) seed carries
+            // none, so hand it the one the baseline just fetched — otherwise the baseline body is empty and
+            // the caller's own data cannot be told apart from another owner's.
+            IHttpRequestResponse judged = seed;
+            if (seed.getResponse() == null && b.responseBytes != null) {
+                burp.spec.SyntheticHttpRequestResponse withResp =
+                        new burp.spec.SyntheticHttpRequestResponse(seed.getRequest(), seed.getHttpService());
+                withResp.setResponse(b.responseBytes);
+                judged = withResp;
+            }
+            // Several parameters can be candidates on one endpoint; try each (bounded) until one survives
+            // instead of judging only the first and losing a second, genuinely vulnerable parameter.
+            int tried = 0;
+            for (Finding f : fs) {
+                if (tried++ >= 3) break;
+                f.setAffectedUrl(b.url);
+                try { f.setHttpRequest(new String(seed.getRequest(), "UTF-8")); } catch (Exception ignore) {}
+                aiJudge(f, judged);                        // AI confirm/refute + suppress-unless-confirmed flag
+                if (shouldSuppress(f)) continue;           // AI refuted / unavailable / undecided → not proven
+                replayCheck(f, testEnvConsent);            // re-sample: stable vs NEEDS-REVIEW
+                return f;
+            }
+            return null;
         } catch (Exception e) {
             if (stderr != null) stderr.println("[verifyIdorCandidate] " + e.getMessage());
             return null;
@@ -225,49 +265,49 @@ public class ScanManager {
     }
 
     /**
-     * Run the INDEPENDENT second verification pass on a finding that already passed the first gate, then
-     * fold its three-way outcome into the finding:
-     *   REPRODUCED      → keep CONFIRMED (independent sample agrees);
-     *   NOT_REPRODUCED  → flag NEEDS-REVIEW (surface it, but cap severity — not silently confirmed/dropped);
-     *   UNAVAILABLE     → first-pass result stands (host blocked / no replayable bundle).
+     * Reproducibility check on a finding that already passed the first gate: its reproduction bundle is sent
+     * again and the same ownership test is applied to the fresh responses (see {@link burp.scan.ReplayVerifier}
+     * for exactly what this does and does not establish).
+     *   REPRODUCED      → the result is stable; the finding stands;
+     *   NOT_REPRODUCED  → flag NEEDS-REVIEW (surface it, cap severity — neither confirmed nor dropped);
+     *   UNAVAILABLE     → first-pass result stands (host blocked / no complete bundle).
      * Best-effort: never throws into the caller.
      */
-    private void independentSecondPass(Finding f) {
+    private void replayCheck(Finding f, boolean testEnvConsent) {
         try {
             if (f == null || !f.hasReproBundle()) return;
-            burp.scan.IndependentVerifier iv = new burp.scan.IndependentVerifier(
-                    callbacks, helpers, aiReady() ? aiClient : null, globalRateLimiter, stdout, stderr);
-            burp.scan.IndependentVerifier.Outcome o = iv.verify(f);
-            switch (o) {
+            burp.scan.ReplayVerifier rv = new burp.scan.ReplayVerifier(
+                    callbacks, helpers, globalRateLimiter, stdout, stderr);
+            switch (rv.verify(f, testEnvConsent)) {
                 case REPRODUCED:
-                    f.addVerificationStep(burp.i18n.I18n.t("indep.reproduced"));
+                    f.addVerificationStep(burp.i18n.I18n.t("replay.reproduced"));
                     break;
                 case NOT_REPRODUCED:
                     f.setNeedsReview(true);
                     f.setOracleVerdict(burp.Finding.OracleVerdict.INCONCLUSIVE);
                     f.setConfidence(Math.min(f.getConfidence(), 0.5)); // caps effective severity to Medium
-                    f.addVerificationStep(burp.i18n.I18n.t("indep.needsReview"));
+                    f.addVerificationStep(burp.i18n.I18n.t("replay.needsReview"));
                     break;
                 case UNAVAILABLE:
                 default:
-                    f.addVerificationStep(burp.i18n.I18n.t("indep.unavailable"));
+                    f.addVerificationStep(burp.i18n.I18n.t("replay.unavailable"));
                     break;
             }
         } catch (Exception e) {
-            if (stderr != null) stderr.println("[independentSecondPass] " + e.getMessage());
+            if (stderr != null) stderr.println("[replayCheck] " + e.getMessage());
         }
     }
 
     private boolean isAccessControlType(String type) {
         if (type == null) return false;
-        String t = type.toLowerCase();
+        String t = type.toLowerCase(java.util.Locale.ROOT);
         return t.contains("idor") || t.contains("bola") || t.contains("access control")
                 || t.contains("broken access") || t.contains("object");
     }
 
     private boolean isHighSeverity(String sev) {
         if (sev == null) return false;
-        String s = sev.trim().toLowerCase();
+        String s = sev.trim().toLowerCase(java.util.Locale.ROOT);
         return s.equals("critical") || s.equals("high");
     }
 
@@ -741,6 +781,15 @@ public class ScanManager {
     }
 
     /** The single site-wide rate limiter; the background hunter shares this so total RPS stays bounded. */
+    /** Apply the current request-rate and WAF-breaker settings to the live limiter (called on Settings → Save). */
+    public void applyRateSettings(Settings s) {
+        if (s == null) return;
+        globalRateLimiter.reconfigure(s.getMaxRequestsPerMinute(), s.getMaxRequestsPerSecond());
+        globalRateLimiter.configureWaf(s.getWafDetectionThreshold(), s.getSlowModeDelayMs());
+        stdout.println("[Throttle] limits now " + s.getMaxRequestsPerMinute() + "/min, "
+                + s.getMaxRequestsPerSecond() + "/s");
+    }
+
     public burp.engine.SharedRateLimiter getGlobalRateLimiter() {
         return globalRateLimiter;
     }
@@ -801,53 +850,67 @@ public class ScanManager {
 
         Thread t = new Thread(() -> {
             try {
-                // AI stages are skipped in fast mode.
-                burp.engine.DetectionStage[] skipped = {
-                        burp.engine.DetectionStage.RECON,
-                        burp.engine.DetectionStage.HYPOTHESIS,
-                        burp.engine.DetectionStage.TEST_PLAN };
-                for (burp.engine.DetectionStage st : skipped) {
-                    l.onStageStart(st);
-                    l.onStageComplete(st, burp.engine.StageResult.ok(st, "atlandı (hızlı mod)"));
-                }
-
-                l.onStageStart(burp.engine.DetectionStage.EXECUTE);
-                long t0 = System.currentTimeMillis();
-                burp.scan.ActiveScanEngine engine = new burp.scan.ActiveScanEngine(
-                        callbacks, helpers, aiClient, settings, stdout, stderr, globalRateLimiter, true); // single request: full host-level checks
-                List<Finding> findings = engine.scan(message, "active-scan", l);
-                burp.engine.StageResult exec = burp.engine.StageResult.ok(
-                        burp.engine.DetectionStage.EXECUTE, findings.size() + " aday bulgu");
-                exec.durationMs = System.currentTimeMillis() - t0;
-                l.onStageComplete(burp.engine.DetectionStage.EXECUTE, exec);
-
-                l.onStageStart(burp.engine.DetectionStage.ANALYZE);
-                l.onStageComplete(burp.engine.DetectionStage.ANALYZE,
-                        burp.engine.StageResult.ok(burp.engine.DetectionStage.ANALYZE, "modül tabanlı"));
-                l.onStageStart(burp.engine.DetectionStage.VERIFY);
-                aiJudgeAll(message, findings, "hızlı tarama", l);
-                l.onStageComplete(burp.engine.DetectionStage.VERIFY,
-                        burp.engine.StageResult.ok(burp.engine.DetectionStage.VERIFY,
-                                aiReady() ? "AI her bulguda karar verdi" : "deterministik (AI yapılandırılmamış)"));
-
-                l.onStageStart(burp.engine.DetectionStage.REPORT);
-                for (Finding f : findings) {
-                    reportFinding(message, f, "active-scan", "Fast Active Scan");
-                }
-                burp.engine.StageResult rep = burp.engine.StageResult.ok(
-                        burp.engine.DetectionStage.REPORT, "Raporlandı: " + findings.size());
-                rep.findings = findings;
-                l.onStageComplete(burp.engine.DetectionStage.REPORT, rep);
-
-                // For business-logic endpoints: generate AI-driven attack chains via WorkflowAnalyzer
-                runWorkflowAnalysis(message, "active-scan", l);
+                activeScanBlocking(message, l);
             } catch (Exception e) {
                 stderr.println("[✗] Fast active scan error: " + e.getMessage());
                 e.printStackTrace(stderr);
+                try {
+                    l.onStageComplete(burp.engine.DetectionStage.REPORT, burp.engine.StageResult.failed(
+                            burp.engine.DetectionStage.REPORT, "Hata: " + e.getMessage()));
+                } catch (Exception ignore) {}
             }
         }, "fast-active-scan");
         t.setDaemon(true);
         t.start();
+    }
+
+    /**
+     * The deterministic single-request scan, on the CALLING thread. Returns the findings that were surfaced
+     * (AI-refuted / suppressed candidates are not in the list). Throws on failure — the caller owns closing
+     * its view.
+     */
+    public List<Finding> activeScanBlocking(IHttpRequestResponse message, burp.engine.StageListener l) {
+        // AI stages are skipped in fast mode.
+        burp.engine.DetectionStage[] skipped = {
+                burp.engine.DetectionStage.RECON,
+                burp.engine.DetectionStage.HYPOTHESIS,
+                burp.engine.DetectionStage.TEST_PLAN };
+        for (burp.engine.DetectionStage st : skipped) {
+            l.onStageStart(st);
+            l.onStageComplete(st, burp.engine.StageResult.ok(st, "atlandı (hızlı mod)"));
+        }
+
+        l.onStageStart(burp.engine.DetectionStage.EXECUTE);
+        long t0 = System.currentTimeMillis();
+        burp.scan.ActiveScanEngine engine = new burp.scan.ActiveScanEngine(
+                callbacks, helpers, aiClient, settings, stdout, stderr, globalRateLimiter, true); // single request: full host-level checks
+        List<Finding> findings = engine.scan(message, "active-scan", l);
+        burp.engine.StageResult exec = burp.engine.StageResult.ok(
+                burp.engine.DetectionStage.EXECUTE, findings.size() + " aday bulgu");
+        exec.durationMs = System.currentTimeMillis() - t0;
+        l.onStageComplete(burp.engine.DetectionStage.EXECUTE, exec);
+
+        l.onStageStart(burp.engine.DetectionStage.ANALYZE);
+        l.onStageComplete(burp.engine.DetectionStage.ANALYZE,
+                burp.engine.StageResult.ok(burp.engine.DetectionStage.ANALYZE, "modül tabanlı"));
+        l.onStageStart(burp.engine.DetectionStage.VERIFY);
+        aiJudgeAll(message, findings, "hızlı tarama", l);
+        l.onStageComplete(burp.engine.DetectionStage.VERIFY,
+                burp.engine.StageResult.ok(burp.engine.DetectionStage.VERIFY,
+                        aiReady() ? "AI her bulguda karar verdi" : "deterministik (AI yapılandırılmamış)"));
+
+        l.onStageStart(burp.engine.DetectionStage.REPORT);
+        // Only findings that were actually surfaced count (AI-refuted / suppressed ones do not).
+        List<Finding> surfacedFast = new ArrayList<>();
+        for (Finding f : findings) {
+            if (reportFinding(message, f, "active-scan", "Fast Active Scan")) surfacedFast.add(f);
+        }
+        burp.engine.StageResult rep = burp.engine.StageResult.ok(
+                burp.engine.DetectionStage.REPORT,
+                "Raporlandı: " + surfacedFast.size() + " / " + findings.size() + " aday");
+        rep.findings = surfacedFast;
+        l.onStageComplete(burp.engine.DetectionStage.REPORT, rep);
+        return surfacedFast;
     }
 
     /**
@@ -862,31 +925,47 @@ public class ScanManager {
                 ? listener : new burp.engine.LoggingStageListener(stdout);
         Thread t = new Thread(() -> {
             try {
-                l.onStageStart(burp.engine.DetectionStage.RECON);
-                refreshLoginSessions(mtester, l);
-                java.util.List<MultiSessionTester.UserSession> roles = discoverRoles(seed, mtester, panel, l);
-                l.onStageComplete(burp.engine.DetectionStage.RECON,
-                        burp.engine.StageResult.ok(burp.engine.DetectionStage.RECON, roles.size() + " geçerli rol"));
-
+                java.util.List<MultiSessionTester.UserSession> roles = prepareIdentities(seed, mtester, panel, l);
                 List<IHttpRequestResponse> targets = selectSiteTargets(seed, source);
                 executeMatrix(seed, targets, roles, includeMutating, mtester, panel, l);
             } catch (Exception e) {
                 stderr.println("[✗] Auto auth matrix error: " + e.getMessage());
                 e.printStackTrace(stderr);
+                try {
+                    l.onStageComplete(burp.engine.DetectionStage.REPORT, burp.engine.StageResult.failed(
+                            burp.engine.DetectionStage.REPORT, "Hata: " + e.getMessage()));
+                } catch (Exception ignore) {}
             }
         }, "auto-auth-matrix");
         t.setDaemon(true);
         t.start();
     }
 
+    /**
+     * Mint fresh login-profile sessions and work out one usable identity per role (fresh login over a stale
+     * manual session, then validated history sessions). On the CALLING thread; the result is what the
+     * authorization matrix runs over.
+     */
+    public java.util.List<MultiSessionTester.UserSession> prepareIdentities(IHttpRequestResponse seed,
+            MultiSessionTester mtester, burp.authz.AuthMatrixPanel panel, burp.engine.StageListener l) {
+        l.onStageStart(burp.engine.DetectionStage.RECON);
+        refreshLoginSessions(mtester, l);
+        java.util.List<MultiSessionTester.UserSession> roles = discoverRoles(seed, mtester, panel, l);
+        l.onStageComplete(burp.engine.DetectionStage.RECON,
+                burp.engine.StageResult.ok(burp.engine.DetectionStage.RECON, roles.size() + " geçerli rol"));
+        return roles;
+    }
+
     /** Run configured auto-login profiles (if any) to add FRESH sessions before access-control tests. */
     // Login sessions are minted ONCE per campaign. runAutoAuthMatrix + runScenarioAccessHunt +
-    // runAgenticAccessHunt EACH call refreshLoginSessions, so without this guard 3 profiles logged in
+    // the agentic pass EACH call refreshLoginSessions, so without this guard 3 profiles logged in
     // 3× = 9 logins ("aynı kullanıcı 3 kere"). The 3 hunts fire near-simultaneously in parallel threads,
     // so the guard is under a lock: the first mints, the rest (within TTL) reuse the fresh sessions in the
     // shared mtester. Fewer logins = less WAF exposure ("min istek maks bulgu").
     private final Object loginMintLock = new Object();
     private volatile long lastLoginMintNanos = 0L;
+    private volatile int lastLoginMintAdded = -1;        // sessions the last mint produced (-1 = never ran)
+    private volatile int lastLoginMintProfilesSig = 0;   // which profile set that mint was for
     private static final long LOGIN_MINT_TTL_NANOS = 5L * 60 * 1_000_000_000L; // 5 min (gateway SessionKey ~20 min)
 
     /** The freshest session minted from a login profile (description marks it "login-profili"), or null. */
@@ -908,16 +987,30 @@ public class ScanManager {
             // Skip ONLY when minted recently AND the sessions are actually still present in the shared
             // mtester — otherwise (mtester cleared / new campaign) a stale timestamp would wrongly skip and
             // leave the auth matrix / BOLA with no identities.
-            if (lastLoginMintNanos != 0L && (System.nanoTime() - lastLoginMintNanos) < LOGIN_MINT_TTL_NANOS
-                    && mtester.hasLoginProfileSessions()) {
+            boolean recent = lastLoginMintNanos != 0L
+                    && (System.nanoTime() - lastLoginMintNanos) < LOGIN_MINT_TTL_NANOS;
+            int profilesSig = settings.getLoginProfilesJson().hashCode();
+            if (recent && mtester.hasLoginProfileSessions()) {
                 if (l != null) l.onStageProgress(burp.engine.DetectionStage.RECON,
                         "🔑 Login oturumları güncel — yeniden giriş atlandı (kampanyada tekrar login önlendi)");
                 return;
             }
+            // The last attempt FAILED for every profile and the profiles have not changed since: do not try
+            // again right away. Each campaign of a run calls this, so a wrong password / expired OTP was sent
+            // again and again — two more failed logins per profile per click, enough to lock an account.
+            if (recent && lastLoginMintAdded == 0 && profilesSig == lastLoginMintProfilesSig) {
+                if (l != null) l.onStageProgress(burp.engine.DetectionStage.RECON,
+                        "⚠ Login profilleri az önce başarısız oldu — hesap kilidi riskine karşı 5 dk içinde yeniden "
+                                + "denenmeyecek. Profili 'Login Profilleri → Test' ile düzeltin (profil değişince hemen denenir).");
+                return;
+            }
             lastLoginMintNanos = System.nanoTime(); // mark inside the lock so parallel hunts don't all mint
+            lastLoginMintProfilesSig = profilesSig;
             l.onStageProgress(burp.engine.DetectionStage.RECON,
                     profiles.size() + " login profili çalıştırılıyor (taze oturum)…");
-            int n = new burp.authz.LoginManager(callbacks, helpers, stdout, stderr).loginAll(profiles, mtester, l);
+            int n = new burp.authz.LoginManager(callbacks, helpers, stdout, stderr)
+                    .withLimiter(globalRateLimiter).loginAll(profiles, mtester, l);
+            lastLoginMintAdded = n;
             l.onStageProgress(burp.engine.DetectionStage.RECON, n + " taze oturum eklendi (login profillerinden)");
         }
     }
@@ -962,12 +1055,12 @@ public class ScanManager {
             java.util.Map<String, MultiSessionTester.UserSession> bestByRole = new java.util.LinkedHashMap<>();
             for (MultiSessionTester.UserSession s : mtester.getSessions()) {
                 if (s == null || s.roleName == null) continue;
-                String key = s.roleName.toLowerCase();
+                String key = s.roleName.toLowerCase(java.util.Locale.ROOT);
                 MultiSessionTester.UserSession cur = bestByRole.get(key);
                 if (cur == null || fresherSession(s, cur)) bestByRole.put(key, s);
             }
             for (MultiSessionTester.UserSession s : bestByRole.values()) {
-                if (seenRoleNames.add(s.roleName.toLowerCase())) {
+                if (seenRoleNames.add(s.roleName.toLowerCase(java.util.Locale.ROOT))) {
                     roles.add(s);
                     boolean fromLogin = s.description != null && s.description.contains("login-profili");
                     l.onStageProgress(burp.engine.DetectionStage.RECON,
@@ -987,7 +1080,7 @@ public class ScanManager {
                 found.size() + " aday oturum history'den çıkarıldı (host=" + host + ")");
         for (burp.authz.SessionHarvester.DiscoveredRole dr : found) {
             if (dr.session == null || dr.session.roleName == null) continue;
-            if (seenRoleNames.contains(dr.session.roleName.toLowerCase())) continue; // a manual role wins
+            if (seenRoleNames.contains(dr.session.roleName.toLowerCase(java.util.Locale.ROOT))) continue; // a manual role wins
             globalRateLimiter.acquire();
             burp.authz.SessionHarvester.Validity v = harvester.checkValidity(dr, mtester);
             dr.validity = v;
@@ -1000,7 +1093,7 @@ public class ScanManager {
                 continue;
             }
             roles.add(dr.session);
-            seenRoleNames.add(dr.session.roleName.toLowerCase());
+            seenRoleNames.add(dr.session.roleName.toLowerCase(java.util.Locale.ROOT));
             boolean verified = (v == burp.authz.SessionHarvester.Validity.VALID);
             display.add(new burp.authz.AuthMatrixPanel.IdentityInfo(dr.session.roleName, toks,
                     "history · " + (verified ? "doğrulandı" : "doğrulanamadı (hedef yanıt vermedi/5xx)")
@@ -1047,183 +1140,292 @@ public class ScanManager {
                 ? listener : new burp.engine.LoggingStageListener(stdout);
         Thread t = new Thread(() -> {
             try {
-                String host = helpers.analyzeRequest(seed).getUrl().getHost();
-                l.onStageStart(burp.engine.DetectionStage.RECON);
-
-                // #7: mint FRESH sessions from configured login profiles so cross-owner BOLA can run even
-                // when proxy history has <2 identities. They land in mtester and become attacker roles below.
-                refreshLoginSessions(mtester, l);
-
-                burp.authz.SessionHarvester harvester =
-                        new burp.authz.SessionHarvester(callbacks, helpers, stdout);
-                java.util.List<burp.authz.SessionHarvester.DiscoveredRole> found = harvester.harvest(host);
-                java.util.List<burp.authz.SessionHarvester.DiscoveredRole> valid = new java.util.ArrayList<>();
-                java.util.List<MultiSessionTester.UserSession> sessions = new java.util.ArrayList<>();
-                java.util.Set<String> seenRole = new java.util.HashSet<>();
-                // (a) history-harvested identities carry OWNED OBJECTS (from their 200 traffic) → can be victims.
-                for (burp.authz.SessionHarvester.DiscoveredRole dr : found) {
-                    if (dr.session == null || dr.session.roleName == null) continue;
-                    globalRateLimiter.acquire();
-                    if (harvester.validate(dr, mtester) && seenRole.add(dr.session.roleName.toLowerCase())) {
-                        valid.add(dr); sessions.add(dr.session);
-                    }
-                }
-                // (b) manual + login-profile-minted sessions (fresh tokens; attacker-capable even without
-                //     owned objects — they attack the history identities' objects).
-                java.util.List<String> extraAttackers = new java.util.ArrayList<>();
-                if (mtester != null && mtester.getSessions() != null) {
-                    for (MultiSessionTester.UserSession s : mtester.getSessions()) {
-                        if (s == null || s.roleName == null) continue;
-                        if (seenRole.add(s.roleName.toLowerCase())) { sessions.add(s); extraAttackers.add(s.roleName); }
-                    }
-                }
-
-                burp.authz.AccessModelBuilder builder =
-                        new burp.authz.AccessModelBuilder(callbacks, helpers, stdout);
-                burp.authz.AccessModel model = builder.build(valid, true, globalRateLimiter, l);
-                // Register manual/minted sessions as attacker-only roles (own nothing, but can attack others).
-                for (String r : extraAttackers) if (!model.roles.contains(r)) model.roles.add(r);
-                l.onStageProgress(burp.engine.DetectionStage.RECON, "\n" + model.summary());
-                l.onStageComplete(burp.engine.DetectionStage.RECON,
-                        burp.engine.StageResult.ok(burp.engine.DetectionStage.RECON,
-                                model.totalObjects() + " sahip-nesne / " + model.roles.size() + " kimlik"));
-
-                l.onStageStart(burp.engine.DetectionStage.EXECUTE);
-                java.util.Set<String> seen = new java.util.HashSet<>();
-                int real = 0, fp = 0;
-
-                // ALWAYS: endpoint-parameter → single-session IDOR across the HOST's id-bearing endpoints
-                // (the visible "IDOR testi: gizli 'X'" steps; deterministic + ownership-aware, AI-INDEPENDENT).
-                // Runs even with ≥2 accounts so parameter→IDOR coverage is NEVER skipped by the cross-owner
-                // branch — the two are complementary (single-session finds IDOR with one identity; cross-owner
-                // proves BOLA between two). Previously this was the else-branch, so 3 accounts hid these steps.
-                {
-                    // Candidate endpoints: seed + owned objects + the host's REAL proxy-history surface.
-                    // The ownership model is often empty for body-carried sessions like gateway (SessionHarvester
-                    // finds 0 identities), so without the history surface we'd only ever test the single seed
-                    // → "no parameters detected". selectSiteTargets brings the id-bearing endpoints in.
-                    java.util.List<IHttpRequestResponse> idEndpoints = new java.util.ArrayList<>();
-                    idEndpoints.add(seed);
-                    for (java.util.List<burp.authz.AccessModel.OwnedObject> objs : model.ownedByRole.values()) {
-                        for (burp.authz.AccessModel.OwnedObject o : objs) {
-                            if (o.request != null) idEndpoints.add(o.request);
-                        }
-                    }
-                    try { idEndpoints.addAll(selectSiteTargets(seed, "both")); } catch (Exception ignore) {}
-                    // Fold AI surface discovery in (was a separate concurrent "AI yüzey keşfi" run): the
-                    // AI-proposed endpoints join the id-endpoint pool so newly-found surface gets the
-                    // ownership-aware IDOR/BOLA treatment here instead of a 6th parallel campaign.
-                    if (alsoAgentic) {
-                        try {
-                            idEndpoints.addAll(new burp.recon.AiEndpointDiscoverer(
-                                    callbacks, helpers, aiClient, stdout, stderr)
-                                    .discover(seed, globalRateLimiter, l));
-                        } catch (Exception ignore) {}
-                    }
-
-                    // Inject the freshest minted login-profile session so we DON'T test on the seed's DEAD
-                    // session (gateway SessionKey expires ~20 min; the body-carried sessionToken is swapped in).
-                    // Without this the server answers "oturum sonlandı" to every replay and nothing is found.
-                    MultiSessionTester.UserSession attacker = firstLoginProfileSession(mtester);
-                    l.onStageProgress(burp.engine.DetectionStage.EXECUTE,
-                            "Endpoint parametreleri → tek-oturum IDOR (" + idEndpoints.size() + " aday"
-                                    + (attacker != null ? ", taze oturum: " + attacker.roleName : "") + ").");
-
-                    java.util.Set<String> epSeen = new java.util.HashSet<>();
-                    int scanned = 0;
-                    for (IHttpRequestResponse ep0 : idEndpoints) {
-                        if (scanned >= 40) break; // cap (each verify ~5-8 requests; throttle + WAF breaker apply)
-                        String epKey;
-                        try {
-                            IRequestInfo eri = helpers.analyzeRequest(ep0);
-                            epKey = burp.scan.EndpointKey.of(eri.getMethod(), eri.getUrl().getPath());
-                        } catch (Exception ex) { continue; }
-                        if (!epSeen.add(epKey)) continue; // one test per endpoint TEMPLATE (collapse id-variants)
-                        IHttpRequestResponse ep = ep0;
-                        if (attacker != null) {           // run on a fresh session, not the captured dead one
-                            try {
-                                byte[] fresh = mtester.applySession(ep0.getRequest(), attacker);
-                                if (fresh != null) ep = new burp.spec.SyntheticHttpRequestResponse(fresh, ep0.getHttpService());
-                            } catch (Exception ignore) {}
-                        }
-                        scanned++;
-                        Finding f = verifyIdorCandidate(ep);
-                        if (f != null && reportFindingDeduped(seed, f, "scenario-bola", "Single-Session IDOR", seen)) real++;
-                    }
-                    l.onStageProgress(burp.engine.DetectionStage.EXECUTE,
-                            scanned + " uç tarandı · " + real + " tek-oturum IDOR bulgusu");
-                    stdout.println("[✓] Single-session IDOR: " + scanned + " endpoints, " + real + " findings");
-                }
-
-                // ADDITIONALLY: cross-owner ground-truth BOLA when we have ≥2 identities AND shareable objects
-                // (replay each victim's object as every other identity; read + write-IDOR). The strong path.
-                if (model.roles.size() >= 2 && model.totalObjects() > 0) {
-                    burp.authz.ScenarioAccessTester tester = new burp.authz.ScenarioAccessTester(
-                            callbacks, helpers, mtester, aiClient, globalRateLimiter, stdout, stderr);
-                    java.util.List<Finding> findings = tester.run(model, sessions, includeMutating, l);
-                    for (Finding f : findings) {
-                        if (f.isFalsePositive()) fp++; else real++;
-                        reportFindingDeduped(seed, f, "scenario-bola", "Ground-Truth BOLA", seen);
-                    }
-                    l.onStageComplete(burp.engine.DetectionStage.EXECUTE,
-                            burp.engine.StageResult.ok(burp.engine.DetectionStage.EXECUTE,
-                                    findings.size() + " çapraz-sahip aday (" + model.roles.size() + " kimlik)"));
-                    stdout.println("[✓] Ground-truth BOLA hunt: " + findings.size() + " candidates, " + real + " real");
-                } else {
-                    l.onStageComplete(burp.engine.DetectionStage.EXECUTE,
-                            burp.engine.StageResult.ok(burp.engine.DetectionStage.EXECUTE,
-                                    "tek-oturum IDOR tamam · çapraz-sahip için ≥2 kimlik + paylaşılır nesne gerekir ("
-                                            + model.roles.size() + " kimlik / " + model.totalObjects() + " nesne)"));
-                }
-
-                // Multi-step CHAINED BOLA (slice 1): a real id VALUE produced by one endpoint's response,
-                // injected into a DIFFERENT endpoint as another identity. Reaches non-guessable-id BOLA
-                // (CustomerId/AccountNumber/IBAN/GUID) that single-step neighbour-walking cannot. Reuses the
-                // same sessions + ownership machinery; bounded + rate-limited. Read-only unless aggressive.
-                if (!sessions.isEmpty()) {
-                    try {
-                        java.util.List<IHttpRequestResponse> chainTargets = new java.util.ArrayList<>();
-                        chainTargets.add(seed);
-                        for (java.util.List<burp.authz.AccessModel.OwnedObject> objs : model.ownedByRole.values())
-                            for (burp.authz.AccessModel.OwnedObject o : objs)
-                                if (o.request != null) chainTargets.add(o.request);
-                        try { chainTargets.addAll(selectSiteTargets(seed, "both")); } catch (Exception ignore) {}
-                        burp.authz.ChainBolaTester chain = new burp.authz.ChainBolaTester(
-                                callbacks, helpers, mtester, aiClient, globalRateLimiter, stdout, stderr);
-                        for (Finding f : chain.run(chainTargets, sessions, host, includeMutating, l)) {
-                            if (f.isFalsePositive()) fp++; else real++;
-                            reportFindingDeduped(seed, f, "chain-bola", "Chain BOLA", seen);
-                        }
-                    } catch (Exception ex) {
-                        stderr.println("[✗] Chain BOLA error: " + ex.getMessage());
-                    }
-                }
-
-                // Merged agentic BOLA/BAC pass over the SAME ownership model (was a separate concurrent run
-                // that rebuilt harvest+validate+AccessModel). A separate logging listener keeps the agent's
-                // own stage lifecycle off this run's view; its findings still flow to the panel.
-                if (alsoAgentic) {
-                    l.onStageProgress(burp.engine.DetectionStage.EXECUTE,
-                            "Agentic BOLA/BAC pass — aynı ownership modeli üzerinde (AI çok-adım/çapraz-sahip)…");
-                    try {
-                        runAgentPentestOverModel(seed, model, mtester, includeMutating,
-                                new burp.engine.LoggingStageListener(stdout));
-                    } catch (Exception ex) {
-                        stderr.println("[✗] Merged agentic pass error: " + ex.getMessage());
-                    }
-                }
-
-                l.onStageStart(burp.engine.DetectionStage.REPORT);
-                l.onStageComplete(burp.engine.DetectionStage.REPORT,
-                        burp.engine.StageResult.ok(burp.engine.DetectionStage.REPORT,
-                                "Raporlandı: " + real + (fp > 0 ? " gerçek, " + fp + " FP" : "")));
+                scenarioAccessBlocking(seed, includeMutating, mtester, l, true, alsoAgentic, alsoAgentic);
             } catch (Exception e) {
                 stderr.println("[✗] Scenario BOLA error: " + e.getMessage());
                 e.printStackTrace(stderr);
+                // Always close the run: without a REPORT the tab stayed "running" forever and could not be re-run.
+                try {
+                    l.onStageComplete(burp.engine.DetectionStage.REPORT, burp.engine.StageResult.failed(
+                            burp.engine.DetectionStage.REPORT, "Hata: " + e.getMessage()));
+                } catch (Exception ignore) {}
             }
         }, "scenario-bola");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** What an agent pass produced, and whether the AI back-end was there to drive it. */
+    public static final class AgentOutcome {
+        /** Findings the agent reported and that were surfaced. */
+        public final java.util.List<Finding> findings;
+        /** Agent runs started (one per endpoint × playbook). */
+        public final int runs;
+        /** Of those, the runs that ended because the AI back-end was unusable. */
+        public final int aiUnavailable;
+
+        public AgentOutcome(java.util.List<Finding> findings, int runs, int aiUnavailable) {
+            this.findings = findings == null ? new java.util.ArrayList<Finding>() : findings;
+            this.runs = runs;
+            this.aiUnavailable = aiUnavailable;
+        }
+    }
+
+    /** What the cross-account access pass produced; later steps (the agent) reuse the model and sessions. */
+    public static final class AccessOutcome {
+        public final burp.authz.AccessModel model;
+        public final java.util.List<MultiSessionTester.UserSession> sessions;
+        /** Findings that were surfaced (not suppressed). */
+        public final java.util.List<Finding> surfaced;
+        /** Candidates the verification refuted. */
+        public final int refuted;
+
+        public AccessOutcome(burp.authz.AccessModel model, java.util.List<MultiSessionTester.UserSession> sessions,
+                      java.util.List<Finding> surfaced, int refuted) {
+            this.model = model;
+            this.sessions = sessions;
+            this.surfaced = surfaced;
+            this.refuted = refuted;
+        }
+    }
+
+    /**
+     * The cross-account access pass on the CALLING thread: build the ownership model, then single-identity
+     * IDOR, cross-owner BOLA and chained BOLA over it.
+     *
+     * @param singleIdentitySweep run the single-identity IDOR sweep. Its candidates are reported only once
+     *                            an AI model confirms them, so a caller that knows no model is available
+     *                            passes false and saves the requests; the cross-owner and chained passes
+     *                            rest on deterministic proof and run either way
+     * @param aiSurface add AI-proposed endpoints to the pool (still only when content discovery is enabled)
+     * @param agentPass also run the AI agent over the same model before returning
+     */
+    public AccessOutcome scenarioAccessBlocking(IHttpRequestResponse seed, boolean includeMutating,
+                                                MultiSessionTester mtester, burp.engine.StageListener l,
+                                                boolean singleIdentitySweep, boolean aiSurface,
+                                                boolean agentPass) {
+        String host = helpers.analyzeRequest(seed).getUrl().getHost();
+        l.onStageStart(burp.engine.DetectionStage.RECON);
+
+        // #7: mint FRESH sessions from configured login profiles so cross-owner BOLA can run even
+        // when proxy history has <2 identities. They land in mtester and become attacker roles below.
+        refreshLoginSessions(mtester, l);
+
+        burp.authz.SessionHarvester harvester =
+                new burp.authz.SessionHarvester(callbacks, helpers, stdout);
+        java.util.List<burp.authz.SessionHarvester.DiscoveredRole> found = harvester.harvest(host);
+        java.util.List<burp.authz.SessionHarvester.DiscoveredRole> valid = new java.util.ArrayList<>();
+        java.util.List<MultiSessionTester.UserSession> sessions = new java.util.ArrayList<>();
+        java.util.Set<String> seenRole = new java.util.HashSet<>();
+        // (a) history-harvested identities carry OWNED OBJECTS (from their 200 traffic) → can be victims.
+        for (burp.authz.SessionHarvester.DiscoveredRole dr : found) {
+            if (dr.session == null || dr.session.roleName == null) continue;
+            globalRateLimiter.acquire();
+            if (harvester.validate(dr, mtester) && seenRole.add(dr.session.roleName.toLowerCase(java.util.Locale.ROOT))) {
+                valid.add(dr); sessions.add(dr.session);
+            }
+        }
+        // (b) manual + login-profile-minted sessions (fresh tokens; attacker-capable even without
+        //     owned objects — they attack the history identities' objects).
+        java.util.List<String> extraAttackers = new java.util.ArrayList<>();
+        if (mtester != null && mtester.getSessions() != null) {
+            // One session per role, the FRESHEST (a login-profile session over a manual one, then the
+            // latest). Minted sessions accumulate across campaigns, and taking whichever came first in
+            // map order could replay a token a later login had already invalidated → silent "no findings".
+            java.util.Map<String, MultiSessionTester.UserSession> bestByRole = new java.util.LinkedHashMap<>();
+            for (MultiSessionTester.UserSession s : mtester.getSessions()) {
+                if (s == null || s.roleName == null) continue;
+                String key = s.roleName.toLowerCase(java.util.Locale.ROOT);
+                MultiSessionTester.UserSession cur = bestByRole.get(key);
+                if (cur == null || fresherSession(s, cur)) bestByRole.put(key, s);
+            }
+            for (MultiSessionTester.UserSession s : bestByRole.values()) {
+                if (seenRole.add(s.roleName.toLowerCase(java.util.Locale.ROOT))) { sessions.add(s); extraAttackers.add(s.roleName); }
+            }
+        }
+
+        burp.authz.AccessModelBuilder builder =
+                new burp.authz.AccessModelBuilder(callbacks, helpers, stdout);
+        burp.authz.AccessModel model = builder.build(valid, true, globalRateLimiter, l);
+        // Register manual/minted sessions as attacker-only roles (own nothing, but can attack others).
+        for (String r : extraAttackers) if (!model.roles.contains(r)) model.roles.add(r);
+        l.onStageProgress(burp.engine.DetectionStage.RECON, "\n" + model.summary());
+        l.onStageComplete(burp.engine.DetectionStage.RECON,
+                burp.engine.StageResult.ok(burp.engine.DetectionStage.RECON,
+                        model.totalObjects() + " sahip-nesne / " + model.roles.size() + " kimlik"));
+
+        l.onStageStart(burp.engine.DetectionStage.EXECUTE);
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        int real = 0, fp = 0;
+        // Everything this run actually SURFACED (not suppressed), for the end-of-run summary.
+        java.util.List<Finding> surfaced = new java.util.ArrayList<>();
+
+        // ALWAYS: endpoint-parameter → single-session IDOR across the HOST's id-bearing endpoints
+        // (the visible "IDOR testi: gizli 'X'" steps). The probing and the foreign-owner-token check are
+        // deterministic, but one identity cannot PROVE ownership, so a candidate is reported only after
+        // the AI confirms it — with no AI configured this pass can find candidates but report none.
+        // Runs even with ≥2 accounts so parameter→IDOR coverage is NEVER skipped by the cross-owner
+        // branch — the two are complementary (single-session finds IDOR with one identity; cross-owner
+        // proves BOLA between two). Previously this was the else-branch, so 3 accounts hid these steps.
+        if (!singleIdentitySweep) {
+            l.onStageProgress(burp.engine.DetectionStage.EXECUTE,
+                    "Tek-kimlik IDOR taraması atlandı: adaylar ancak AI onayıyla raporlanır ve AI modeli yok. "
+                            + "Çapraz-sahip ve zincir BOLA deterministik kanıtla çalışır.");
+        } else {
+            // Candidate endpoints: seed + owned objects + the host's REAL proxy-history surface.
+            // The ownership model is often empty for body-carried sessions like gateway (SessionHarvester
+            // finds 0 identities), so without the history surface we'd only ever test the single seed
+            // → "no parameters detected". selectSiteTargets brings the id-bearing endpoints in.
+            java.util.List<IHttpRequestResponse> idEndpoints = new java.util.ArrayList<>();
+            idEndpoints.add(seed);
+            for (java.util.List<burp.authz.AccessModel.OwnedObject> objs : model.ownedByRole.values()) {
+                for (burp.authz.AccessModel.OwnedObject o : objs) {
+                    if (o.request != null) idEndpoints.add(o.request);
+                }
+            }
+            try { idEndpoints.addAll(selectSiteTargets(seed, "both")); } catch (Exception ignore) {}
+            // Fold AI surface discovery in (was a separate concurrent "AI yüzey keşfi" run): the
+            // AI-proposed endpoints join the id-endpoint pool so newly-found surface gets the
+            // ownership-aware IDOR/BOLA treatment here instead of a 6th parallel campaign.
+            // Endpoint discovery sends up to 60 verification GETs at AI-proposed paths — that is content
+            // discovery, so it runs only when the user enabled it (contentDiscoveryEnabled, default OFF).
+            if (aiSurface && settings.isContentDiscoveryEnabled()) {
+                try {
+                    idEndpoints.addAll(new burp.recon.AiEndpointDiscoverer(
+                            callbacks, helpers, aiClient, stdout, stderr)
+                            .discover(seed, globalRateLimiter, l));
+                } catch (Exception ignore) {}
+            }
+
+            // Inject the freshest minted login-profile session so we DON'T test on the seed's DEAD
+            // session (gateway SessionKey expires ~20 min; the body-carried sessionToken is swapped in).
+            // Without this the server answers "oturum sonlandı" to every replay and nothing is found.
+            MultiSessionTester.UserSession attacker = firstLoginProfileSession(mtester);
+            l.onStageProgress(burp.engine.DetectionStage.EXECUTE,
+                    "Endpoint parametreleri → tek-oturum IDOR (" + idEndpoints.size() + " aday"
+                            + (attacker != null ? ", taze oturum: " + attacker.roleName : "") + ").");
+
+            java.util.Set<String> epSeen = new java.util.HashSet<>();
+            int scanned = 0, skippedWrites = 0;
+            for (IHttpRequestResponse ep0 : idEndpoints) {
+                if (burp.engine.RunControl.stopped(l)) break; // Stop pressed / extension unloading
+                if (scanned >= 40) break; // cap (each verify ~5-8 requests; throttle + WAF breaker apply)
+                String epKey;
+                try {
+                    IRequestInfo eri = helpers.analyzeRequest(ep0);
+                    // Read-only guarantee: without the test-environment consent only GET/HEAD/OPTIONS are
+                    // id-swapped; PUT/PATCH/DELETE never are. Counted so the skip is visible, not silent.
+                    if (!burp.scan.MethodPolicy.idSwapAllowed(eri.getMethod(), includeMutating)) {
+                        skippedWrites++;
+                        continue;
+                    }
+                    epKey = burp.scan.EndpointKey.of(eri.getMethod(), eri.getUrl().getPath());
+                } catch (Exception ex) { continue; }
+                if (!epSeen.add(epKey)) continue; // one test per endpoint TEMPLATE (collapse id-variants)
+                IHttpRequestResponse ep = ep0;
+                if (attacker != null) {           // run on a fresh session, not the captured dead one
+                    try {
+                        byte[] fresh = mtester.applySession(ep0.getRequest(), attacker);
+                        if (fresh != null) ep = new burp.spec.SyntheticHttpRequestResponse(fresh, ep0.getHttpService());
+                    } catch (Exception ignore) {}
+                }
+                scanned++;
+                Finding f = verifyIdorCandidate(ep, includeMutating);
+                // File the finding against the endpoint that was actually tested, not the campaign seed.
+                if (f != null && reportFindingDeduped(ep, f, "scenario-bola", "Single-Session IDOR", seen)) {
+                    real++;
+                    surfaced.add(f);
+                }
+            }
+            l.onStageProgress(burp.engine.DetectionStage.EXECUTE,
+                    scanned + " uç tarandı · " + real + " tek-oturum IDOR bulgusu"
+                            + (skippedWrites > 0 ? " · " + skippedWrites + " durum-değiştiren istek atlandı"
+                                + (includeMutating ? " (PUT/PATCH/DELETE hiç denenmez)" : " (salt-okunur mod)") : "")
+                            + (aiReady() ? "" : " · AI yapılandırılmadığı için adaylar doğrulanamadı"));
+            stdout.println("[✓] Single-session IDOR: " + scanned + " endpoints, " + real + " findings, "
+                    + skippedWrites + " write requests skipped");
+        }
+
+        // ADDITIONALLY: cross-owner ground-truth BOLA when we have ≥2 identities AND shareable objects
+        // (replay each victim's object as every other identity; read + write-IDOR). The strong path.
+        if (model.roles.size() >= 2 && model.totalObjects() > 0 && !burp.engine.RunControl.stopped(l)) {
+            burp.authz.ScenarioAccessTester tester = new burp.authz.ScenarioAccessTester(
+                    callbacks, helpers, mtester, aiClient, globalRateLimiter, stdout, stderr);
+            // Which roles are known to be which account: two login profiles with different usernames
+            // are certainly two different accounts (the tester needs that to tell a cross-owner access
+            // from one account simply reading its own data through a second session).
+            java.util.Map<String, String> accountKeys = new java.util.HashMap<>();
+            for (burp.authz.LoginProfile lp : settings.getLoginProfiles()) {
+                if (lp != null && lp.roleName != null && lp.username != null && !lp.username.trim().isEmpty()) {
+                    accountKeys.put(lp.roleName, lp.username.trim());
+                }
+            }
+            tester.setAccountKeys(accountKeys);
+            java.util.List<Finding> findings = tester.run(model, sessions, includeMutating, l);
+            int review = 0;
+            for (Finding f : findings) {
+                if (f.isFalsePositive()) fp++; else if (f.isNeedsReview()) review++; else real++;
+                if (reportFindingDeduped(seed, f, "scenario-bola", "Ground-Truth BOLA", seen)) surfaced.add(f);
+            }
+            l.onStageComplete(burp.engine.DetectionStage.EXECUTE,
+                    burp.engine.StageResult.ok(burp.engine.DetectionStage.EXECUTE,
+                            real + " doğrulanmış çapraz-sahip erişim · " + review + " incelenecek · "
+                                    + fp + " elendi (" + model.roles.size() + " kimlik)"));
+            stdout.println("[✓] Ground-truth BOLA hunt: " + real + " confirmed, " + review
+                    + " needs-review, " + fp + " refuted");
+        } else {
+            l.onStageComplete(burp.engine.DetectionStage.EXECUTE,
+                    burp.engine.StageResult.ok(burp.engine.DetectionStage.EXECUTE,
+                            "tek-oturum IDOR tamam · çapraz-sahip için ≥2 kimlik + paylaşılır nesne gerekir ("
+                                    + model.roles.size() + " kimlik / " + model.totalObjects() + " nesne)"));
+        }
+
+        // Multi-step CHAINED BOLA (slice 1): a real id VALUE produced by one endpoint's response,
+        // injected into a DIFFERENT endpoint as another identity. Reaches non-guessable-id BOLA
+        // (CustomerId/AccountNumber/IBAN/GUID) that single-step neighbour-walking cannot. Reuses the
+        // same sessions + ownership machinery; bounded + rate-limited. Read-only unless aggressive.
+        if (!sessions.isEmpty() && !burp.engine.RunControl.stopped(l)) {
+            try {
+                java.util.List<IHttpRequestResponse> chainTargets = new java.util.ArrayList<>();
+                chainTargets.add(seed);
+                for (java.util.List<burp.authz.AccessModel.OwnedObject> objs : model.ownedByRole.values())
+                    for (burp.authz.AccessModel.OwnedObject o : objs)
+                        if (o.request != null) chainTargets.add(o.request);
+                try { chainTargets.addAll(selectSiteTargets(seed, "both")); } catch (Exception ignore) {}
+                burp.authz.ChainBolaTester chain = new burp.authz.ChainBolaTester(
+                        callbacks, helpers, mtester, aiClient, globalRateLimiter, stdout, stderr);
+                for (Finding f : chain.run(chainTargets, sessions, host, includeMutating, l)) {
+                    if (f.isFalsePositive()) fp++; else real++;
+                    if (reportFindingDeduped(seed, f, "chain-bola", "Chain BOLA", seen)) surfaced.add(f);
+                }
+            } catch (Exception ex) {
+                stderr.println("[✗] Chain BOLA error: " + ex.getMessage());
+            }
+        }
+
+        // Merged agentic BOLA/BAC pass over the SAME ownership model (was a separate concurrent run
+        // that rebuilt harvest+validate+AccessModel). A separate logging listener keeps the agent's
+        // own stage lifecycle off this run's view; its findings still flow to the panel.
+        if (agentPass && !burp.engine.RunControl.stopped(l)) {
+            l.onStageProgress(burp.engine.DetectionStage.EXECUTE,
+                    "Agentic BOLA/BAC pass — aynı ownership modeli üzerinde (AI çok-adım/çapraz-sahip)…");
+            try {
+                // The agent keeps its own stage lifecycle off this view, but it follows THIS run's
+                // Stop button (a bare logging listener made it unstoppable).
+                runAgentPentestOverModel(seed, model, mtester, includeMutating,
+                        new burp.engine.LoggingStageListener(stdout, l));
+            } catch (Exception ex) {
+                stderr.println("[✗] Merged agentic pass error: " + ex.getMessage());
+            }
+        }
+
+        l.onStageStart(burp.engine.DetectionStage.REPORT);
+        burp.engine.StageResult rep = burp.engine.StageResult.ok(burp.engine.DetectionStage.REPORT,
+                (burp.engine.RunControl.stopped(l) ? "Durduruldu — " : "")
+                        + "Raporlandı: " + surfaced.size() + (fp > 0 ? " · " + fp + " elendi" : ""));
+        rep.findings = surfaced; // the view's end-of-run summary reads this
+        l.onStageComplete(burp.engine.DetectionStage.REPORT, rep);
+        return new AccessOutcome(model, sessions, surfaced, fp);
     }
 
     /**
@@ -1238,52 +1440,10 @@ public class ScanManager {
                                     DetectionRunView perEndpointView) {
         // (1) cross-owner ground-truth BOLA (its own daemon thread + view)
         runScenarioAccessHunt(seed, false, multiSessionTester, crossOwnerView);
-        // (2) whole-host per-endpoint IDOR/BAC (its own daemon thread + view)
-        runSiteScan(seed, perEndpointView);
-    }
-
-    /**
-     * Agentic access-control hunt (the user's chosen "AI driver" mode): build the object-
-     * ownership {@link burp.authz.AccessModel} and feed it to {@link burp.engine.AgentPentestEngine}
-     * so the LLM drives PROVABLE cross-owner / multi-step BOLA/BAC scenarios grounded in real ownership.
-     */
-    public void runAgenticAccessHunt(IHttpRequestResponse seed, boolean includeMutating,
-                                     MultiSessionTester mtester, burp.engine.StageListener listener) {
-        Thread t = new Thread(() -> {
-            try {
-                String host = helpers.analyzeRequest(seed).getUrl().getHost();
-                // #7: mint fresh sessions from login profiles so the agent has ≥2 identities for cross-session BOLA.
-                if (listener != null) refreshLoginSessions(mtester, listener);
-                burp.authz.SessionHarvester harvester =
-                        new burp.authz.SessionHarvester(callbacks, helpers, stdout);
-                java.util.List<burp.authz.SessionHarvester.DiscoveredRole> found = harvester.harvest(host);
-                java.util.List<burp.authz.SessionHarvester.DiscoveredRole> valid = new java.util.ArrayList<>();
-                for (burp.authz.SessionHarvester.DiscoveredRole dr : found) {
-                    globalRateLimiter.acquire();
-                    if (harvester.validate(dr, mtester)) valid.add(dr);
-                }
-                // Register discovered identities so the agent's replay_as_session can use them.
-                java.util.Set<String> existing = new java.util.HashSet<>();
-                for (MultiSessionTester.UserSession s : mtester.getSessions()) existing.add(s.roleName);
-                for (burp.authz.SessionHarvester.DiscoveredRole dr : valid) {
-                    if (existing.add(dr.session.roleName)) {
-                        mtester.addSession(dr.session.roleName, "auto (history)", dr.session.authTokens);
-                    }
-                }
-                burp.authz.AccessModel model = new burp.authz.AccessModelBuilder(callbacks, helpers, stdout)
-                        .build(valid, false, globalRateLimiter, null); // history-only (fast) for the agentic context
-                stdout.println("[AccessModel] " + model.totalObjects() + " owned objects / " + model.roles.size()
-                        + " identities for " + host);
-                stdout.println(model.summary());
-
-                runAgentPentestOverModel(seed, model, mtester, includeMutating, listener);
-            } catch (Exception e) {
-                stderr.println("[✗] Agentic access hunt error: " + e.getMessage());
-                e.printStackTrace(stderr);
-            }
-        }, "agentic-access");
-        t.setDaemon(true);
-        t.start();
+        // (2) whole-host per-endpoint IDOR/BAC (its own daemon thread + view). ONLY the access-control
+        // modules, on safe-read endpoints — this is a read-only scenario, so it must not pull in the rest
+        // of the deterministic engine (brute force, file upload, SSRF, content discovery…).
+        runTargetsScan(seed, perEndpointView, "both", new String[]{"idor", "access"}, true);
     }
 
     /**
@@ -1294,7 +1454,7 @@ public class ScanManager {
      * {@code reportFinding} independently of {@code listener}, so a caller may pass a separate logging
      * listener to keep the agent's stage lifecycle from fighting the ground-truth run's view.
      */
-    private void runAgentPentestOverModel(IHttpRequestResponse seed, burp.authz.AccessModel model,
+    public AgentOutcome runAgentPentestOverModel(IHttpRequestResponse seed, burp.authz.AccessModel model,
                                           MultiSessionTester mtester, boolean includeMutating,
                                           burp.engine.StageListener listener) {
         burp.engine.AgentPentestEngine agent = new burp.engine.AgentPentestEngine(
@@ -1309,7 +1469,9 @@ public class ScanManager {
             if (pb != null) agent.setPlaybook(pb);
         } catch (Exception ignore) {
         }
-        agent.run(seed, "scenario-agent", listener); // owns its stage lifecycle + reports internally
+        // Owns its stage lifecycle + reports internally; the outcome is for the caller's summary.
+        java.util.List<Finding> reported = agent.run(seed, "scenario-agent", listener);
+        return new AgentOutcome(reported, 1, agent.wasAiUnavailable() ? 1 : 0);
     }
 
     /**
@@ -1326,19 +1488,7 @@ public class ScanManager {
                 String host = helpers.analyzeRequest(seed).getUrl().getHost();
                 if (ui != null) ui.prepareSiteScan((host == null ? "?" : host) + " · AI uygulama yüzeyi", 1);
                 burp.engine.StageListener l = (ui != null) ? ui : new burp.engine.LoggingStageListener(stdout);
-                l.onStageStart(burp.engine.DetectionStage.RECON);
-                if (host != null && aiFwProbedHosts.add(host.toLowerCase())) {
-                    burp.recon.AiFrameworkProbe fwp = new burp.recon.AiFrameworkProbe(callbacks, helpers, stdout);
-                    java.util.Set<String> seen = new java.util.HashSet<>();
-                    for (Finding f : fwp.probe(seed, globalRateLimiter, l)) {
-                        aiJudge(f, seed);
-                        if (reportFindingDeduped(seed, f, "ai-framework", "AI Framework Exposure", seen)) found[0]++;
-                    }
-                }
-                l.onStageComplete(burp.engine.DetectionStage.RECON,
-                        burp.engine.StageResult.ok(burp.engine.DetectionStage.RECON,
-                                found[0] > 0 ? (found[0] + " AI uygulama çatısı ifşası")
-                                             : "AI uygulama çatısı tespit edilmedi"));
+                found[0] = probeAiFrameworks(seed, l).size();
             } catch (Exception e) {
                 stderr.println("[ai-framework] error: " + e.getMessage());
                 aborted[0] = true;
@@ -1351,131 +1501,44 @@ public class ScanManager {
     }
 
     /**
-     * AI-assisted surface discovery + scan: the AI proposes hidden endpoints in the RECON
-     * stage (sibling/admin/debug/internal variants) from observed traffic + JS, we verify
-     * which exist, then run the full deterministic engine (AI-judged) on the NEW surface.
-     * More AI in recon => more attack surface => more findings.
+     * The AI-application framework fingerprint on the CALLING thread; returns the findings surfaced.
+     * Once per host:port per Burp session — a repeat sends nothing and says so.
      */
-    public void runSurfaceScan(IHttpRequestResponse seed, burp.engine.StageListener listener) {
-        final burp.engine.StageListener l = (listener != null)
-                ? listener : new burp.engine.LoggingStageListener(stdout);
-        Thread t = new Thread(() -> {
-            try {
-                l.onStageStart(burp.engine.DetectionStage.RECON);
-                // AI mode focuses on IDOR/BOLA/BAC: mine hidden params (IDOR fuel) but SKIP the /logs,/api
-                // directory brute-forcing unless content discovery is explicitly enabled (default OFF).
-                final boolean contentDisc = settings.isContentDiscoveryEnabled();
-                burp.recon.AiEndpointDiscoverer disc = new burp.recon.AiEndpointDiscoverer(
-                        callbacks, helpers, aiClient, stdout, stderr);
-                List<IHttpRequestResponse> discovered = disc.discover(seed, globalRateLimiter, l, contentDisc);
-                burp.recon.ForcedBrowser fb = null;
-                if (contentDisc) {
-                    // Forced browsing (wordlist) merged into the discovered surface (deduped by path).
-                    fb = new burp.recon.ForcedBrowser(callbacks, helpers, stdout);
-                    List<IHttpRequestResponse> wordlist = fb.discover(seed, globalRateLimiter, l);
-                    java.util.Set<String> dpaths = new java.util.HashSet<>();
-                    for (IHttpRequestResponse e : discovered) dpaths.add(pathOf(e));
-                    for (IHttpRequestResponse e : wordlist) if (dpaths.add(pathOf(e))) discovered.add(e);
-                }
-                l.onStageComplete(burp.engine.DetectionStage.RECON,
-                        burp.engine.StageResult.ok(burp.engine.DetectionStage.RECON,
-                                contentDisc ? discovered.size() + " endpoint (AI + JS + wordlist)"
-                                        : "dizin taraması kapalı — IDOR/BOLA/BAC odağı (gizli param madenciliği açık)"));
-
-                l.onStageStart(burp.engine.DetectionStage.EXECUTE);
-                burp.scan.ActiveScanEngine engine = new burp.scan.ActiveScanEngine(
-                        callbacks, helpers, aiClient, settings, stdout, stderr, globalRateLimiter, false);
-                java.util.Set<String> seen = new java.util.HashSet<>();
-                int total = 0;
-
-                // Forced-browsing findings (exposed sensitive files/dirs) — only when content discovery ran.
-                if (fb != null) {
-                    for (Finding f : fb.findings()) {
-                        aiJudge(f, seed);
-                        if (reportFindingDeduped(seed, f, "surface-scan", "Forced Browsing", seen)) total++;
-                    }
-                }
-
-                // Feed AI-mined hidden parameters into the test engine (on the seed's real context).
-                List<String> minedParams = disc.minedParams();
-                if (minedParams != null && !minedParams.isEmpty()) {
-                    burp.recon.ParamMiningTester pm = new burp.recon.ParamMiningTester(callbacks, helpers, stdout);
-                    for (Finding f : pm.mine(seed, minedParams, globalRateLimiter, l)) {
-                        aiJudge(f, seed);
-                        if (reportFindingDeduped(seed, f, "surface-scan", "AI Param Mining", seen)) total++;
-                    }
-                    // Real IDOR/BOLA test on the honored id-like params: add the param to the request and run
-                    // the ownership-aware IDOR engine (value-swap + public/own-data discrimination), so a
-                    // hidden customerId/accountId that exposes another owner's record is PROVEN — not just
-                    // "honored". Only surfaces when the deterministic discriminators + AI confirm it.
-                    for (String idParam : pm.honoredIdParams()) {
-                        if (l != null) l.onStageProgress(burp.engine.DetectionStage.EXECUTE,
-                                "IDOR testi: gizli '" + idParam + "' parametresi (değer-swap + sahiplik)");
-                        try {
-                            byte[] req = helpers.addParameter(seed.getRequest(),
-                                    helpers.buildParameter(idParam, "1", burp.IParameter.PARAM_URL));
-                            IHttpRequestResponse synth =
-                                    new burp.spec.SyntheticHttpRequestResponse(req, seed.getHttpService());
-                            Finding idor = verifyIdorCandidate(synth); // ownership-aware IDOR + AI confirm, or null
-                            if (idor != null) {
-                                try { idor.setHttpRequest(new String(req, "UTF-8")); } catch (Exception ignore) {}
-                                if (reportFindingDeduped(seed, idor, "surface-scan", "AI Param Mining → IDOR", seen)) total++;
-                            }
-                        } catch (Exception ignore) { }
-                    }
-                }
-
-                for (IHttpRequestResponse ep : discovered) {
-                    List<Finding> fs;
-                    try {
-                        fs = engine.scan(ep, "surface-scan", l);
-                    } catch (Exception ex) {
-                        continue;
-                    }
-                    for (Finding f : fs) {
-                        aiJudge(f, ep);
-                        if (reportFindingDeduped(ep, f, "surface-scan", "AI Surface Discovery", seen)) total++;
-                    }
-                }
-                l.onStageComplete(burp.engine.DetectionStage.EXECUTE,
-                        burp.engine.StageResult.ok(burp.engine.DetectionStage.EXECUTE,
-                                discovered.size() + " endpoint tarandı, " + total + " bulgu"));
-                l.onStageStart(burp.engine.DetectionStage.REPORT);
-                l.onStageComplete(burp.engine.DetectionStage.REPORT,
-                        burp.engine.StageResult.ok(burp.engine.DetectionStage.REPORT, "Raporlandı: " + total));
-                stdout.println("[✓] AI surface scan done: " + discovered.size() + " endpoint, " + total + " finding");
-            } catch (Exception e) {
-                stderr.println("[✗] Surface scan error: " + e.getMessage());
-                e.printStackTrace(stderr);
+    public java.util.List<Finding> probeAiFrameworks(IHttpRequestResponse seed, burp.engine.StageListener l) {
+        java.util.List<Finding> surfaced = new java.util.ArrayList<>();
+        String host = helpers.analyzeRequest(seed).getUrl().getHost();
+        l.onStageStart(burp.engine.DetectionStage.RECON);
+        // Once per host:port per Burp session. The key is recorded only AFTER a probe has completed, so
+        // a run that was blocked or failed is retried next time, and a skipped re-run says "already
+        // probed" instead of the misleading "not detected".
+        int port = helpers.analyzeRequest(seed).getUrl().getPort();
+        String key = host == null ? null : host.toLowerCase(java.util.Locale.ROOT) + ":" + port;
+        boolean alreadyProbed = key != null && aiFwProbedHosts.contains(key);
+        boolean blocked = host != null && globalRateLimiter.isHostBlocked(host);
+        if (key != null && !alreadyProbed && !blocked) {
+            burp.recon.AiFrameworkProbe fwp = new burp.recon.AiFrameworkProbe(callbacks, helpers, stdout);
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            // No AI adjudication: this is a factual fingerprint, and the judge would only be shown the
+            // seed's unrelated request/response.
+            for (Finding f : fwp.probe(seed, globalRateLimiter, l)) {
+                if (reportFindingDeduped(seed, f, "ai-framework", "AI Framework Exposure", seen)) surfaced.add(f);
             }
-        }, "surface-scan");
-        t.setDaemon(true);
-        t.start();
-    }
-
-    private String pathOf(IHttpRequestResponse m) {
-        try { return helpers.analyzeRequest(m).getUrl().getPath(); }
-        catch (Exception e) { return ""; }
-    }
-
-    private String respBody(byte[] resp) {
-        try {
-            if (resp == null) return "";
-            IResponseInfo ri = helpers.analyzeResponse(resp);
-            int off = ri.getBodyOffset();
-            return new String(resp, off, Math.min(8192, Math.max(0, resp.length - off)), "UTF-8");
-        } catch (Exception e) {
-            return "";
+            aiFwProbedHosts.add(key);
         }
+        l.onStageComplete(burp.engine.DetectionStage.RECON,
+                burp.engine.StageResult.ok(burp.engine.DetectionStage.RECON,
+                        alreadyProbed ? "bu host bu oturumda zaten yoklandı — yeniden istek gönderilmedi"
+                        : blocked ? "host WAF devre-kesicisi açık — yoklanmadı (sonra yeniden denenecek)"
+                        : !surfaced.isEmpty() ? (surfaced.size() + " AI uygulama çatısı ifşası")
+                                       : "AI uygulama çatısı tespit edilmedi"));
+        return surfaced;
     }
 
-    private int respStatus(byte[] resp) {
-        try { return resp == null ? 0 : helpers.analyzeResponse(resp).getStatusCode(); }
-        catch (Exception e) { return 0; }
-    }
-
-    /** Shared matrix run + report path used by both the manual and autonomous variants. */
-    private void executeMatrix(IHttpRequestResponse seed, List<IHttpRequestResponse> targets,
+    /**
+     * Shared matrix run + report path used by both the manual and autonomous variants. On the CALLING
+     * thread; returns the findings that were surfaced.
+     */
+    public java.util.List<Finding> executeMatrix(IHttpRequestResponse seed, List<IHttpRequestResponse> targets,
                                java.util.List<MultiSessionTester.UserSession> roles, boolean includeMutating,
                                MultiSessionTester mtester, burp.authz.AuthMatrixPanel panel,
                                burp.engine.StageListener l) {
@@ -1496,6 +1559,7 @@ public class ScanManager {
 
         java.util.Set<String> seen = new java.util.HashSet<>();
         l.onStageStart(burp.engine.DetectionStage.REPORT);
+        java.util.List<Finding> surfacedMatrix = new java.util.ArrayList<>();
         for (burp.authz.AuthMatrix.Violation v : matrix.violations) {
             Finding f = new Finding(v.type, v.severity, v.confidence, v.description,
                     v.url, v.evidence, burp.i18n.I18n.t("f.sm.authzmatrix.exp"), v.remediation);
@@ -1507,16 +1571,18 @@ public class ScanManager {
             } else {
                 aiJudge(f, fb); // V1/V2 tek-yanıt
             }
-            reportFindingDeduped(fb, f, "authz-matrix", "Authorization Matrix", seen);
+            if (reportFindingDeduped(fb, f, "authz-matrix", "Authorization Matrix", seen)) surfacedMatrix.add(f);
         }
-        l.onStageComplete(burp.engine.DetectionStage.REPORT,
-                burp.engine.StageResult.ok(burp.engine.DetectionStage.REPORT,
-                        "Raporlandı: " + matrix.violations.size()));
+        burp.engine.StageResult matrixRep = burp.engine.StageResult.ok(burp.engine.DetectionStage.REPORT,
+                "Raporlandı: " + surfacedMatrix.size() + " / " + matrix.violations.size() + " aday ihlal");
+        matrixRep.findings = surfacedMatrix; // the view's end-of-run summary reads this
+        l.onStageComplete(burp.engine.DetectionStage.REPORT, matrixRep);
         l.onStageProgress(burp.engine.DetectionStage.REPORT, "\n" + matrix.renderText());
         if (panel != null) panel.setMatrix(matrix);
 
         stdout.println("[✓] Authorization matrix done: " + matrix.rows.size() + " endpoint, "
                 + matrix.violations.size() + " violation");
+        return surfacedMatrix;
     }
 
     /**
@@ -1555,60 +1621,84 @@ public class ScanManager {
      */
     public void runSiteHunt(IHttpRequestResponse seed, String source, DetectionRunView ui) {
         Thread t = new Thread(() -> {
-            int conc = Math.max(1, settings.getAgentSiteConcurrency());
-            long tokenStart = AIUsageStats.getInstance().getTotalTokens();
-            long tokenBudget = settings.getAgentSiteTokenBudget();
-            int mins = settings.getAgentSiteTimeBudgetMin();
-            long deadline = mins > 0 ? System.currentTimeMillis() + mins * 60_000L : Long.MAX_VALUE;
-
-            java.util.Set<String> reportedKeys = java.util.Collections.synchronizedSet(new HashSet<String>());
-            burp.ambient.SiteAgentOrchestrator orch = new burp.ambient.SiteAgentOrchestrator(
-                    callbacks, helpers, aiClient, settings, this, multiSessionTester,
-                    globalRateLimiter, reportedKeys, stdout, stderr);
-            orch.setForceSafeMode(true); // autonomous batch: never more aggressive than a human scan
-
-            java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
-                    conc, conc, 30, TimeUnit.SECONDS,
-                    new java.util.concurrent.ArrayBlockingQueue<Runnable>(Math.max(2, conc * 2)),
-                    r -> { Thread th = new Thread(r, "site-hunt-w"); th.setDaemon(true); return th; },
-                    new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
-
-            java.util.concurrent.atomic.AtomicInteger seedCounter = new java.util.concurrent.atomic.AtomicInteger();
             try {
-                String host = helpers.analyzeRequest(seed).getUrl().getHost();
-                List<IHttpRequestResponse> targets = selectSiteTargets(seed, source);
-                if (ui != null) ui.prepareSiteScan(host + " · otonom av (" + targets.size() + " uç)", targets.size());
-                stdout.println("[site-hunt] " + host + " - " + targets.size() + " endpoint(s), conc=" + conc
-                        + ", tokenBudget=" + tokenBudget + ", timeMin=" + mins);
-
-                int dispatched = 0;
-                for (IHttpRequestResponse msg : targets) {
-                    boolean over = (tokenBudget > 0
-                            && AIUsageStats.getInstance().getTotalTokens() - tokenStart >= tokenBudget)
-                            || System.currentTimeMillis() >= deadline;
-                    if (over) { stdout.println("[site-hunt] bütçe doldu, durduruluyor"); break; }
-                    if (ui != null && ui.isAborted()) break;
-                    final int s = seedCounter.getAndIncrement();
-                    pool.submit(() -> {
-                        if (ui == null || !ui.isAborted()) orch.huntEndpoint(msg, s, ui);
-                    });
-                    dispatched++;
-                }
-                pool.shutdown();
-                while (!pool.awaitTermination(500, TimeUnit.MILLISECONDS)) {
-                    if (ui != null && ui.isAborted()) { pool.shutdownNow(); break; }
-                }
-                stdout.println("[site-hunt] done. dispatched=" + dispatched);
-                if (ui != null) ui.siteDone(0, ui.isAborted());
+                siteHuntBlocking(seed, source, ui);
             } catch (Exception e) {
                 stderr.println("[site-hunt] error: " + e.getMessage());
                 e.printStackTrace(stderr);
-                pool.shutdownNow();
                 if (ui != null) ui.siteDone(0, true);
             }
         }, "site-hunt");
         t.setDaemon(true);
         t.start();
+    }
+
+    /**
+     * The whole-site agent hunt on the CALLING thread (its endpoint workers still run in a bounded pool).
+     * Always read-only. Returns what was surfaced and how many agent runs had no AI to drive them; throws
+     * on failure — the caller owns closing its view.
+     */
+    public AgentOutcome siteHuntBlocking(IHttpRequestResponse seed, String source,
+                                         burp.engine.StageListener ui) throws Exception {
+        int conc = Math.max(1, settings.getAgentSiteConcurrency());
+        long tokenStart = AIUsageStats.getInstance().getTotalTokens();
+        long tokenBudget = settings.getAgentSiteTokenBudget();
+        int mins = settings.getAgentSiteTimeBudgetMin();
+        long deadline = mins > 0 ? System.currentTimeMillis() + mins * 60_000L : Long.MAX_VALUE;
+
+        java.util.Set<String> reportedKeys = java.util.Collections.synchronizedSet(new HashSet<String>());
+        burp.ambient.SiteAgentOrchestrator orch = new burp.ambient.SiteAgentOrchestrator(
+                callbacks, helpers, aiClient, settings, this, multiSessionTester,
+                globalRateLimiter, reportedKeys, stdout, stderr);
+        orch.setForceSafeMode(true); // autonomous batch: never more aggressive than a human scan
+
+        java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
+                conc, conc, 30, TimeUnit.SECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<Runnable>(Math.max(2, conc * 2)),
+                r -> { Thread th = new Thread(r, "site-hunt-w"); th.setDaemon(true); return th; },
+                new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+
+        java.util.concurrent.atomic.AtomicInteger seedCounter = new java.util.concurrent.atomic.AtomicInteger();
+        final List<Finding> surfaced = java.util.Collections.synchronizedList(new ArrayList<Finding>());
+        final java.util.concurrent.atomic.AtomicInteger agentRuns = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger aiDown = new java.util.concurrent.atomic.AtomicInteger();
+        try {
+            String host = helpers.analyzeRequest(seed).getUrl().getHost();
+            List<IHttpRequestResponse> targets = selectSiteTargets(seed, source);
+            if (ui != null) ui.prepareSiteScan(host + " · otonom av (" + targets.size() + " uç)", targets.size());
+            stdout.println("[site-hunt] " + host + " - " + targets.size() + " endpoint(s), conc=" + conc
+                    + ", tokenBudget=" + tokenBudget + ", timeMin=" + mins);
+
+            int dispatched = 0;
+            for (IHttpRequestResponse msg : targets) {
+                boolean over = (tokenBudget > 0
+                        && AIUsageStats.getInstance().getTotalTokens() - tokenStart >= tokenBudget)
+                        || System.currentTimeMillis() >= deadline;
+                if (over) { stdout.println("[site-hunt] bütçe doldu, durduruluyor"); break; }
+                if (burp.engine.RunControl.stopped(ui)) break;
+                final int s = seedCounter.getAndIncrement();
+                pool.submit(() -> {
+                    if (burp.engine.RunControl.stopped(ui)) return;
+                    burp.ambient.SiteAgentOrchestrator.HuntResult hr = orch.hunt(msg, s, ui);
+                    agentRuns.addAndGet(hr.agentRuns);
+                    if (hr.aiUnavailable) aiDown.addAndGet(Math.max(1, hr.agentRuns));
+                    for (Finding f : hr.findings) if (!shouldSuppress(f)) surfaced.add(f);
+                });
+                dispatched++;
+            }
+            pool.shutdown();
+            while (!pool.awaitTermination(500, TimeUnit.MILLISECONDS)) {
+                if (burp.engine.RunControl.stopped(ui)) { pool.shutdownNow(); break; }
+            }
+            stdout.println("[site-hunt] done. dispatched=" + dispatched + " findings=" + surfaced.size()
+                    + " agentRuns=" + agentRuns.get() + " aiUnavailable=" + aiDown.get());
+            if (ui != null) ui.siteDone(surfaced.size(), burp.engine.RunControl.stopped(ui));
+            return new AgentOutcome(new ArrayList<Finding>(surfaced), agentRuns.get(),
+                    Math.min(agentRuns.get(), aiDown.get()));
+        } catch (Exception e) {
+            pool.shutdownNow();
+            throw e;
+        }
     }
 
     /**
@@ -1621,200 +1711,115 @@ public class ScanManager {
     }
 
     private void runTargetsScan(IHttpRequestResponse seed, DetectionRunView ui, String source) {
-        final int[] dupCounter = {0};
-        Thread t = new Thread(() -> {
-            int totalFindings = 0;
-            boolean abortedEarly = false;
-            try {
-                URL seedUrl = helpers.analyzeRequest(seed).getUrl();
-                String host = seedUrl.getHost();
+        runTargetsScan(seed, ui, source, null, false);
+    }
 
-                IHttpRequestResponse[] all = enumerateRaw(seedUrl, host, source);
-                List<IHttpRequestResponse> targets = selectTargets(all, host);
-                int withInput = countWithInput(targets);
-
-                stdout.println("[" + source + "] " + host + " - " + targets.size() + " endpoint(s) ("
-                        + withInput + " girdili) from " + (all == null ? 0 : all.length) + " entries");
-                if (ui != null) {
-                    ui.prepareSiteScan(host + " · " + source + " (" + withInput + " girdili)", targets.size());
-                }
-                if (targets.isEmpty()) {
-                    if (ui != null) ui.siteLog("Bu host için taranacak uç yok. "
-                            + "Önce siteyi Burp'tan gezin / istek atın.");
-                    return;
-                }
-
-                burp.scan.ActiveScanEngine engine =
-                        new burp.scan.ActiveScanEngine(callbacks, helpers, aiClient, settings, stdout, stderr, globalRateLimiter);
-
-                // Run-level dedup: collapse site-wide repeats (e.g. missing headers
-                // reported on every page) to a single finding per scan.
-                Set<String> reportedKeys = new HashSet<>();
-
-                int idx = 0;
-                for (IHttpRequestResponse msg : targets) {
-                    if (ui != null && ui.isAborted()) {
-                        abortedEarly = true;
-                        break;
-                    }
-                    idx++;
-                    IRequestInfo ri = helpers.analyzeRequest(msg);
-                    String url = ri.getUrl().toString();
-                    if (ui != null) {
-                        ui.siteStatus(idx + " / " + targets.size() + " uç taranıyor");
-                        ui.siteLog("[" + idx + "/" + targets.size() + "] " + ri.getMethod() + " " + url);
-                    }
-
-                    int epFindings = 0;
-                    int epDup = 0;
-                    try {
-                        List<Finding> fs = engine.scan(msg, source + "-scan", ui);
-                        for (Finding f : fs) {
-                            aiJudge(f, msg); // AI her bulguda karar verir (FP'leri işaretler)
-                            if (reportedKeys.add(findingDedupKey(f))) {
-                                reportFinding(msg, f, source + "-scan",
-                                        "history".equals(source) ? "History Scan" : "Site Scan");
-                                epFindings++;
-                            } else {
-                                epDup++;
-                                dupCounter[0]++;
-                            }
-                        }
-                    } catch (Exception e) {
-                        if (ui != null) ui.siteLog("    hata: " + e.getMessage());
-                    }
-
-                    // Feed endpoint to chain detector for cross-request attack chain analysis
-                    try { chainDetector.analyzeEndpoint(msg); } catch (Exception ignored) {}
-
-                    totalFindings += epFindings;
-                    if (ui != null) {
-                        ui.siteLog("    -> " + epFindings + " bulgu"
-                                + (epDup > 0 ? " (" + epDup + " tekrar atlandı)" : ""));
-                    }
-                }
-
-                // After all endpoints scanned: discover and execute attack chains
-                if (!abortedEarly) {
-                    int chainCount = runChainDetection(targets, reportedKeys, source + "-scan", ui);
-                    totalFindings += chainCount;
-                }
-            } catch (Exception e) {
-                stderr.println("[" + source + "] error: " + e.getMessage());
-                e.printStackTrace(stderr);
-            } finally {
-                if (ui != null && dupCounter[0] > 0) {
-                    ui.siteLog("(" + dupCounter[0] + " tekrarlı bulgu birleştirildi — site geneli yapılandırma sorunları bir kez raporlandı)");
-                }
-                if (ui != null) ui.siteDone(totalFindings, abortedEarly);
-                stdout.println("[" + source + "] done. findings=" + totalFindings
-                        + ", duplicates suppressed=" + dupCounter[0]);
-            }
-        }, source + "-scan");
+    private void runTargetsScan(IHttpRequestResponse seed, DetectionRunView ui, String source,
+                                final String[] onlyModules, final boolean readOnly) {
+        Thread t = new Thread(() -> targetsScanBlocking(seed, ui, source, onlyModules, readOnly), source + "-scan");
         t.setDaemon(true);
         t.start();
     }
 
     /**
-     * Pattern-based attack chain discovery across all scanned endpoints.
-     * ChainAttackDetector was already fed via analyzeEndpoint() inside the scan loop;
-     * here we run discoverChains() + executeChain() and report successful chains.
-     * Returns the number of new findings reported.
+     * The deterministic engine over the host's endpoints, on the CALLING thread. Returns the findings that
+     * were surfaced. Never throws: an endpoint that fails is logged and the scan moves on.
+     *
+     * @param onlyModules when non-null, run only these deterministic module ids (see ScanModule.id()).
+     * @param readOnly    when true, skip every target whose method is not a safe read (GET/HEAD/OPTIONS).
      */
-    private int runChainDetection(List<IHttpRequestResponse> targets, Set<String> reportedKeys,
-                                   String tabId, DetectionRunView ui) {
-        int found = 0;
+    public List<Finding> targetsScanBlocking(IHttpRequestResponse seed, burp.engine.StageListener ui, String source,
+                                             String[] onlyModules, boolean readOnly) {
+        List<Finding> surfaced = new ArrayList<>();
+        int duplicates = 0;
+        boolean abortedEarly = false;
         try {
-            List<burp.api.ChainAttackDetector.APIChain> chains = chainDetector.discoverChains();
-            if (chains.isEmpty()) return 0;
-            if (ui != null) ui.siteLog("[zincir] " + chains.size() + " saldırı zinciri pattern'i tespit edildi — çalıştırılıyor...");
+            URL seedUrl = helpers.analyzeRequest(seed).getUrl();
+            String host = seedUrl.getHost();
 
-            // Build url→msg map for finding the IHttpRequestResponse to attach to reports
-            Map<String, IHttpRequestResponse> urlIndex = new HashMap<>();
-            for (IHttpRequestResponse msg : targets) {
-                try { urlIndex.put(helpers.analyzeRequest(msg).getUrl().toString(), msg); } catch (Exception ignore) {}
+            IHttpRequestResponse[] all = enumerateRaw(seedUrl, host, source);
+            List<IHttpRequestResponse> targets = selectTargets(all, host);
+            int withInput = countWithInput(targets);
+
+            stdout.println("[" + source + "] " + host + " - " + targets.size() + " endpoint(s) ("
+                    + withInput + " girdili) from " + (all == null ? 0 : all.length) + " entries");
+            if (ui != null) {
+                ui.prepareSiteScan(host + " · " + source + " (" + withInput + " girdili)", targets.size());
+            }
+            if (targets.isEmpty()) {
+                if (ui != null) ui.siteLog("Bu host için taranacak uç yok. "
+                        + "Önce siteyi Burp'tan gezin / istek atın.");
+                return surfaced;
             }
 
-            for (burp.api.ChainAttackDetector.APIChain chain : chains) {
-                if (chain.steps == null || chain.steps.isEmpty()) continue;
+            burp.scan.ActiveScanEngine engine =
+                    new burp.scan.ActiveScanEngine(callbacks, helpers, aiClient, settings, stdout, stderr, globalRateLimiter);
+            if (onlyModules != null) engine.onlyModules(onlyModules);
+
+            // Run-level dedup: collapse site-wide repeats (e.g. missing headers
+            // reported on every page) to a single finding per scan.
+            Set<String> reportedKeys = new HashSet<>();
+
+            int idx = 0;
+            for (IHttpRequestResponse msg : targets) {
+                if (burp.engine.RunControl.stopped(ui)) {
+                    abortedEarly = true;
+                    break;
+                }
+                idx++;
+                IRequestInfo ri = helpers.analyzeRequest(msg);
+                String url = ri.getUrl().toString();
+                if (readOnly && !burp.scan.MethodPolicy.isSafeRead(ri.getMethod())) {
+                    if (ui != null) ui.siteLog("[" + idx + "/" + targets.size() + "] atlandı (salt-okunur): "
+                            + ri.getMethod() + " " + url);
+                    continue;
+                }
+                if (ui != null) {
+                    ui.siteStatus(idx + " / " + targets.size() + " uç taranıyor");
+                    ui.siteLog("[" + idx + "/" + targets.size() + "] " + ri.getMethod() + " " + url);
+                }
+
+                int epFindings = 0;
+                int epDup = 0;
                 try {
-                    burp.api.ChainAttackDetector.ChainAttackResult result = chainDetector.executeChain(chain);
-                    if (!result.successful) continue;
-
-                    String severity = chain.severity != null ? chain.severity : "High";
-                    Finding f = new Finding(
-                            "Business Logic: " + chain.name,
-                            severity, 0.80,
-                            chain.description,
-                            result.evidence,
-                            chain.attackScenario != null ? chain.attackScenario : "",
-                            result.remediation != null ? result.remediation : "");
-
-                    // Find best matching IHttpRequestResponse (first step's URL)
-                    String firstUrl = chain.steps.get(0).url;
-                    IHttpRequestResponse anchor = urlIndex.getOrDefault(firstUrl, targets.isEmpty() ? null : targets.get(0));
-                    if (anchor == null) continue;
-
-                    aiJudge(f, anchor);
-                    if (reportedKeys.add(findingDedupKey(f))) {
-                        reportFinding(anchor, f, tabId, "Chain Attack");
-                        found++;
-                        if (ui != null) ui.siteLog("[zincir] Bulgu: " + f.getType());
+                    List<Finding> fs = engine.scan(msg, source + "-scan", ui);
+                    for (Finding f : fs) {
+                        aiJudge(f, msg); // AI her bulguda karar verir (FP'leri işaretler)
+                        if (reportedKeys.add(findingDedupKey(f))) {
+                            // Counted only when it was actually surfaced (a suppressed false positive is not
+                            // a finding of this run).
+                            if (reportFinding(msg, f, source + "-scan",
+                                    "history".equals(source) ? "History Scan" : "Site Scan")) {
+                                epFindings++;
+                                surfaced.add(f);
+                            }
+                        } else {
+                            epDup++;
+                            duplicates++;
+                        }
                     }
                 } catch (Exception e) {
-                    stderr.println("[zincir] zincir çalıştırma hatası: " + e.getMessage());
+                    if (ui != null) ui.siteLog("    hata: " + e.getMessage());
+                }
+
+                if (ui != null) {
+                    ui.siteLog("    -> " + epFindings + " bulgu"
+                            + (epDup > 0 ? " (" + epDup + " tekrar atlandı)" : ""));
                 }
             }
+
         } catch (Exception e) {
-            stderr.println("[zincir] chain detection hatası: " + e.getMessage());
-        }
-        return found;
-    }
-
-    /**
-     * AI-driven workflow attack chain generation for business-logic relevant endpoints.
-     * Only runs if the URL matches auth/payment/user patterns AND AI is configured.
-     * Generated chains are executed via ChainAttackDetector and reported.
-     */
-    private void runWorkflowAnalysis(IHttpRequestResponse message, String tabId, burp.engine.StageListener listener) {
-        if (!aiReady()) return;
-        try {
-            String path = helpers.analyzeRequest(message).getUrl().getPath().toLowerCase();
-            boolean isBusinessLogic = path.contains("/auth") || path.contains("/login") ||
-                    path.contains("/user") || path.contains("/profile") ||
-                    path.contains("/cart") || path.contains("/order") || path.contains("/checkout") ||
-                    path.contains("/payment") || path.contains("/product") || path.contains("/price") ||
-                    path.contains("/password") || path.contains("/reset") || path.contains("/register");
-            if (!isBusinessLogic) return;
-
-            stdout.println("[workflow] İş mantığı ucu — AI saldırı zinciri üretiyor: " + path);
-            List<burp.api.ChainAttackDetector.APIChain> chains = workflowAnalyzer.generateAttackChains(message);
-            if (chains == null || chains.isEmpty()) return;
-            stdout.println("[workflow] " + chains.size() + " AI zinciri üretildi — çalıştırılıyor...");
-
-            for (burp.api.ChainAttackDetector.APIChain chain : chains) {
-                if (chain.steps == null || chain.steps.isEmpty()) continue;
-                try {
-                    burp.api.ChainAttackDetector.ChainAttackResult result = chainDetector.executeChain(chain);
-                    if (!result.successful) continue;
-
-                    String severity = chain.severity != null ? chain.severity : "High";
-                    Finding f = new Finding(
-                            "Business Logic (AI): " + chain.name,
-                            severity, 0.75,
-                            chain.description,
-                            result.evidence,
-                            chain.attackScenario != null ? chain.attackScenario : "",
-                            result.remediation != null ? result.remediation : "");
-                    aiJudge(f, message);
-                    reportFinding(message, f, tabId, "Workflow Analysis");
-                } catch (Exception e) {
-                    stderr.println("[workflow] zincir çalıştırma hatası: " + e.getMessage());
-                }
+            stderr.println("[" + source + "] error: " + e.getMessage());
+            e.printStackTrace(stderr);
+        } finally {
+            if (ui != null && duplicates > 0) {
+                ui.siteLog("(" + duplicates + " tekrarlı bulgu birleştirildi — site geneli yapılandırma sorunları bir kez raporlandı)");
             }
-        } catch (Exception e) {
-            stderr.println("[workflow] workflow analysis hatası: " + e.getMessage());
+            if (ui != null) ui.siteDone(surfaced.size(), abortedEarly);
+            stdout.println("[" + source + "] done. findings=" + surfaced.size()
+                    + ", duplicates suppressed=" + duplicates);
         }
+        return surfaced;
     }
 
     private int countWithInput(List<IHttpRequestResponse> targets) {
@@ -1837,7 +1842,7 @@ public class ScanManager {
     private boolean isStaticAsset(IRequestInfo ri, byte[] response) {
         String path = ri.getUrl().getPath();
         if (path == null) path = "/";
-        if (path.toLowerCase().matches(
+        if (path.toLowerCase(java.util.Locale.ROOT).matches(
                 ".*\\.(js|mjs|css|png|jpg|jpeg|gif|bmp|tif|tiff|svg|ico|webp|avif|vsf|"
                 + "woff|woff2|ttf|otf|eot|map|mp4|mp3|wav|ogg|avi|mov|webm|pdf|zip|gz|rar)$")) {
             return true;
@@ -1846,7 +1851,7 @@ public class ScanManager {
             try {
                 String mime = helpers.analyzeResponse(response).getInferredMimeType();
                 if (mime != null) {
-                    String mm = mime.toLowerCase();
+                    String mm = mime.toLowerCase(java.util.Locale.ROOT);
                     if (mm.contains("image") || mm.equals("jpeg") || mm.equals("png") || mm.equals("gif")
                             || mm.equals("css") || mm.equals("script") || mm.equals("font")
                             || mm.equals("video") || mm.equals("sound")) {
@@ -1887,7 +1892,7 @@ public class ScanManager {
         if (url == null || url.isEmpty()) return "";
         try {
             String h = new java.net.URI(url).getHost();
-            return h == null ? "" : h.toLowerCase();
+            return h == null ? "" : h.toLowerCase(java.util.Locale.ROOT);
         } catch (Exception e) {
             return "";
         }
@@ -2061,7 +2066,12 @@ public class ScanManager {
                     finding.getAffectedUrl() != null ? finding.getAffectedUrl() : "");
 
             // Persist to the findings table too (RAG + FP store read from here) and capture the row id.
-            try {
+            // A candidate that is hidden only because it was never PROVEN (no AI confirmation) is neither a
+            // finding nor a false positive, so it is not stored at all: as a "finding" it would be replayed
+            // to the AI as previously confirmed, as a "false positive" it would teach the AI to dismiss a
+            // class that was simply never judged. (It is still in the per-run audit log above.)
+            boolean unprovenCandidate = suppress && !finding.isFalsePositive();
+            if (!unprovenCandidate) try {
                 String req = finding.getHttpRequest();
                 String resp = finding.getHttpResponse();
                 if ((req == null || req.isEmpty()) && message != null && message.getRequest() != null) {

@@ -103,6 +103,11 @@ public class TestSink {
         String host = (svc != null) ? svc.getHost() : null;
         // Don't send into a target that is already rate-limiting (429) or WAF-blocking us — fast-fail so
         // we never pile blackholed (HTTP 0 / ~600s) requests and never escalate toward a firewall IP ban.
+        if (burp.engine.RunControl.stopped(listener)) {            // Stop pressed / extension unloading
+            r.error = "durduruldu";
+            skipped.incrementAndGet();
+            return r;
+        }
         if (rateLimited || (shared != null && shared.isHostBlocked(host))) {
             r.error = "atlandı: hedef engelliyor (rate-limit / WAF)";
             skipped.incrementAndGet();
