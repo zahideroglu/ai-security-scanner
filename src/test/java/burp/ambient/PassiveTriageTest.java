@@ -10,7 +10,7 @@ class PassiveTriageTest {
                                   boolean jwt, boolean hasAuth, boolean graphql, boolean missingHeaders) {
         PassiveTriage.Sig s = new PassiveTriage.Sig();
         s.idLike = idLike; s.econ = econ; s.bodyParams = bodyParams;
-        s.jwt = jwt; s.hasAuth = hasAuth; s.graphql = graphql; s.missingHeaders = missingHeaders;
+        s.jwt = jwt; s.hasAuth = hasAuth; s.missingHeaders = missingHeaders;
         return s;
     }
 

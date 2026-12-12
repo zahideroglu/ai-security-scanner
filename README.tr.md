@@ -68,16 +68,18 @@ export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Hom
 
 **Burp'e yükleme:** Extensions → Installed → Add → Extension type: Java → jar'ı seçin.
 
-**Kimlik bilgileri** (asla kaynağa gömülmez; çalışma anında çözülür): `1)` ortam değişkenleri (`APPSEC_API_KEY`, `APPSEC_GW_*`) → `2)` `~/.appsechunter/secrets.json` → `3)` Settings → API alanı. Ayrıntı: `burp.SecretsProvider`.
+**Kimlik bilgileri** (asla kaynağa gömülmez; çalışma anında çözülür): `1)` ortam değişkenleri (`APPSEC_API_KEY`, `APPSEC_GW_*`) → `2)` `~/.appsechunter/secrets.json` → `3)` jar içine gömülü `secrets.json` (yalnızca `./gradlew jar -PbundleSecrets=true` ile; normal derleme dosyayı dışarıda bırakır) → `4)` Settings → API alanı. Ayrıntı: `burp.SecretsProvider`.
+
+**Gizli veri maskeleme** — bulut sağlayıcılarında (varsayılan açık) `Authorization`/`Cookie` değerleri, JWT'ler, API anahtarları, TCKN, TR IBAN ve kart numaraları istem makineden çıkmadan önce `[[REDACTED_JWT_1]]` gibi yer tutucularla değiştirilir ve modelin cevabında geri konur. Yerel LLM ve Enterprise Gateway çağrıları maskelenmez.
 
 ---
 
 ## 🎮 Kullanım
 
 1. **Settings → API Configuration** — sağlayıcı seç:
-   - **Hosted API (API anahtarı)**: herhangi bir OpenAI-uyumlu uç nokta. **Preset** seç (OpenAI, OpenRouter, Groq, Together, DeepSeek) → temel URL otomatik dolar; anahtarını yapıştır, modeli seç, **Test Connection**.
-   - **Local LLM**: preset seç (Ollama `:11434/v1`, LM Studio `:1234/v1`, llama.cpp `:8080/v1`), anahtar gerekmez.
-   - **Enterprise Gateway** *(gelişmiş)*: Keycloak token-exchange → iç LLM gateway'iniz.
+   - **Hosted API (API anahtarı)**: **Preset** seç (OpenAI, Anthropic/Claude, Google Gemini, Azure OpenAI, OpenRouter, Mistral, DeepSeek, Groq, Together, xAI, LiteLLM, vLLM, Custom) → temel URL, istek biçimi ve anahtar başlığı otomatik ayarlanır; anahtarını yapıştır, modeli seç, **Test Connection**. **Buluta göndermeden önce gizli verileri maskele** varsayılan olarak açık.
+   - **Local LLM**: preset seç (Ollama `:11434/v1`, LM Studio `:1234/v1`, llama.cpp `:8080/v1`, vLLM `:8000/v1`, LiteLLM `:4000/v1`), anahtar gerekmez.
+   - **Enterprise Gateway** *(gelişmiş)*: OAuth token-exchange (ör. Keycloak) → iç LLM gateway'iniz. Gateway URL ve token URL panelden ya da `secrets.json`'dan girilir.
 2. Hedefi Burp proxy'si üzerinden **gezin** (site haritası/geçmişi ambient triyajı ve rol keşfini besler).
 3. Bir isteğe **sağ tık → AppSecHunter →**:
    - **Hepsini Tara — Tam Otomatik** *(önerilen)* — tek onay, sonra kampanya arka planda: playbook avı, AI site avı, oto yetki-matrisi, AI yüzey keşfi, ground-truth BOLA, ajan-tabanlı BOLA.

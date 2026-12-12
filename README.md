@@ -260,7 +260,7 @@ export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Hom
 
 ### Credentials / secrets
 API credentials are **never hardcoded in source**. They are resolved at runtime, in order:
-1. **Environment variables** (for CI / headless): `APPSEC_API_KEY`, `APPSEC_GW_USERNAME`, `APPSEC_GW_PASSWORD`, `APPSEC_GW_CLIENT_ID`, `APPSEC_GW_CLIENT_SECRET`, `APPSEC_GW_SUBJECT`.
+1. **Environment variables** (for CI / headless): `APPSEC_API_KEY`, `APPSEC_GW_USERNAME`, `APPSEC_GW_PASSWORD`, `APPSEC_GW_CLIENT_ID`, `APPSEC_GW_CLIENT_SECRET`, `APPSEC_GW_SUBJECT`, `APPSEC_GW_API_URL`, `APPSEC_GW_TOKEN_URL`, `APPSEC_GW_MODEL`, `APPSEC_GW_ENDPOINT_CODE`.
 2. **`~/.appsechunter/secrets.json`** (recommended for desktop Burp) — lives in your home dir, outside any repo, so it can never be committed. Example:
    ```json
    {
@@ -269,11 +269,16 @@ API credentials are **never hardcoded in source**. They are resolved at runtime,
      "gatewayPassword": "...",
      "gatewayClientId": "...",
      "gatewayClientSecret": "...",
-     "gatewayRequestedSubject": "..."
+     "gatewayRequestedSubject": "...",
+     "gatewayApiUrl": "https://llm-gateway.example.com/v1/chat",
+     "gatewayTokenUrl": "https://sso.example.com/realms/x/protocol/openid-connect/token",
+     "gatewayModel": "your-gateway-model",
+     "gatewayEndpointCode": ""
    }
    ```
+   `gatewayEndpointCode` is only for gateways that expect the chat payload wrapped as `{"endpointCode": "...", "jsonData": "<payload>"}`; leave it empty to post a plain OpenAI-style body.
    `chmod 600 ~/.appsechunter/secrets.json` is recommended.
-3. **Jar-bundled `/secrets.json`** (classpath) — for **turnkey internal team distribution**: drop a `src/main/resources/secrets.json` (same schema) before building and teammates get a load-and-go jar with no per-machine setup. The file is **gitignored** (`**/secrets.json`) so it never lands in the repo — only inside the jar you hand out internally.
+3. **Jar-bundled `/secrets.json`** (classpath) — for **turnkey internal team distribution**: drop a `src/main/resources/secrets.json` (same schema) and build with **`./gradlew jar -PbundleSecrets=true`**; teammates get a load-and-go jar with no per-machine setup. A plain `./gradlew jar` **leaves the file out**, so a public build can never ship keys by accident. The file is also **gitignored** (`**/secrets.json`).
 4. **Settings → API** in the UI — whatever you type is persisted by Burp's own extension-settings store.
 
 If none is set, the relevant field is simply blank until you fill it in. See `burp.SecretsProvider`.
@@ -285,9 +290,9 @@ If none is set, the relevant field is simply blank until you fill it in. See `bu
 ## 🎮 Usage
 
 1. **Settings → API Configuration** — choose provider:
-   - **Hosted API (API key)**: any OpenAI-compatible endpoint. Pick a **preset** (OpenAI, OpenRouter, Groq, Together, DeepSeek) to fill the base URL, paste your API key, set the model, click **Test Connection**.
-   - **Local LLM**: pick a preset (Ollama `:11434/v1`, LM Studio `:1234/v1`, llama.cpp `:8080/v1`), refresh models, no key needed.
-   - **Enterprise Gateway** *(advanced)*: Keycloak token-exchange → your internal LLM gateway.
+   - **Hosted API (API key)**: pick a **preset** (see the table below) to fill the base URL and the right request format and key header, paste your API key, set the model, click **Test Connection**. **Mask secrets before sending to the cloud** is on by default.
+   - **Local LLM**: pick a preset (Ollama `:11434/v1`, LM Studio `:1234/v1`, llama.cpp `:8080/v1`, vLLM `:8000/v1`, LiteLLM `:4000/v1`), refresh models, no key needed.
+   - **Enterprise Gateway** *(advanced)*: OAuth token-exchange (e.g. Keycloak) → your internal LLM gateway. Set the gateway URL and token URL in the panel (or in `secrets.json`).
 2. *(optional)* **Settings → Detection Engine → Ambient card** — passive triage and the autonomous hunter are **on by default** *(2026-06-25)*; here you only tune their **budgets** (token / time / concurrency), min score, and router mode. The hunter auto-starts on load — stop it from the **Copilot panel kill switch**.
 3. **Browse the target** through Burp's proxy so requests land in the site map / history (feeds ambient triage and role harvesting).
 4. **Right-click a request → AppSecHunter →**:
@@ -327,7 +332,25 @@ AppSecHunter ▸
 ## 🔧 Configuration
 
 **API**
-- Provider: **Hosted API** (`hosted` — OpenAI-compatible endpoint + API key; one-click presets for OpenAI / OpenRouter / Groq / Together / DeepSeek) · **Local LLM** (`local` — Ollama / LM Studio / llama.cpp, no key; plain `http://localhost` allowed) · **Enterprise Gateway** (`gateway` — Keycloak token-exchange, advanced).
+- Provider: **Hosted API** (`hosted` — cloud or self-hosted endpoint + API key, presets below) · **Local LLM** (`local` — Ollama / LM Studio / llama.cpp / vLLM / LiteLLM, no key; plain `http://localhost` allowed) · **Enterprise Gateway** (`gateway` — OAuth token-exchange, advanced).
+
+**Supported providers (bring your own key or your own model)**
+
+| Preset | Request format | Key header | Default base URL |
+|---|---|---|---|
+| OpenAI | Chat Completions | `Authorization: Bearer` | `https://api.openai.com/v1` |
+| Anthropic (Claude) | native Messages API | `x-api-key` | `https://api.anthropic.com/v1` |
+| Google Gemini | OpenAI-compatible | `Authorization: Bearer` | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| Azure OpenAI | Chat Completions | `api-key` | `https://YOUR-RESOURCE.openai.azure.com/openai/v1` |
+| OpenRouter | OpenAI-compatible | `Authorization: Bearer` | `https://openrouter.ai/api/v1` |
+| Mistral · DeepSeek · Groq · Together · xAI | OpenAI-compatible | `Authorization: Bearer` | provider's `/v1` |
+| LiteLLM proxy · vLLM server | OpenAI-compatible | optional Bearer | `http://localhost:4000/v1` · `http://localhost:8000/v1` |
+| Custom | OpenAI-compatible | optional Bearer | anything you type |
+| **Local**: Ollama · LM Studio · llama.cpp · vLLM · LiteLLM | OpenAI-compatible | none | `localhost` |
+
+Every provider returns the same internal shape, so all features (agent, playbooks, chat, triage) work the same on each. Newer OpenAI models that reject `max_tokens` or a custom `temperature` are handled automatically (the client switches to `max_completion_tokens` / default temperature after the first 400 and remembers it). To reach any other vendor (Bedrock, Vertex, Cohere…), run a [LiteLLM](https://github.com/BerriAI/litellm) proxy and pick the LiteLLM preset.
+
+**Secret masking (cloud providers)** — when on (default), `Authorization` / `Cookie` / API-key header values, JWTs, API keys, Turkish national ID numbers, TR IBANs and Luhn-valid card numbers are replaced with stable placeholders like `[[REDACTED_JWT_1]]` before the prompt leaves your machine, and put back into the model's answer (so an agent step that replays a header still sends the real value to the target). Local LLM and Enterprise Gateway calls are not masked.
 
 **Detection Engine** (Settings → Detection Engine)
 - **Fast model** (optional separate small/fast model) + engine max tokens (default 512).

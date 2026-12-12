@@ -200,9 +200,11 @@ public final class I18n {
         put("settings.provider.local", "Yerel LLM", "Local LLM");
         put("settings.provider.gateway", "Kurumsal Gateway", "Enterprise Gateway");
         put("settings.api.preset", "Hazır Ayar:", "Preset:");
-        put("settings.api.preset.tip", "Yaygın sağlayıcılar için temel URL'yi doldurur (OpenAI, OpenRouter, Groq, Together, DeepSeek)", "Fills the base URL for a common provider (OpenAI, OpenRouter, Groq, Together, DeepSeek)");
+        put("settings.api.preset.tip", "Sağlayıcıyı seçer: temel URL'yi doldurur, istek biçimini ve anahtar başlığını ayarlar (OpenAI, Anthropic, Gemini, Azure, OpenRouter, Mistral, LiteLLM, vLLM…)", "Picks the provider: fills the base URL and sets the request format and key header (OpenAI, Anthropic, Gemini, Azure, OpenRouter, Mistral, LiteLLM, vLLM…)");
+        put("settings.api.redact", "Buluta göndermeden önce gizli verileri maskele", "Mask secrets before sending to the cloud");
+        put("settings.api.redact.tip", "Authorization/Cookie değerleri, JWT, API anahtarları, TCKN, IBAN ve kart numaraları istem buluta gitmeden önce yer tutucuyla değiştirilir; yanıtta geri konur.", "Authorization/Cookie values, JWTs, API keys, national IDs, IBANs and card numbers are replaced with placeholders before the prompt leaves, and put back in the answer.");
         put("settings.api.endpoint", "API Uç Noktası:", "API Endpoint:");
-        put("settings.api.endpoint.tip", "OpenAI-uyumlu temel URL (ör. https://openrouter.ai/api/v1)", "OpenAI-compatible base URL (e.g. https://openrouter.ai/api/v1)");
+        put("settings.api.endpoint.tip", "Sağlayıcının temel URL'si (ör. https://api.anthropic.com/v1, https://openrouter.ai/api/v1)", "Provider base URL (e.g. https://api.anthropic.com/v1, https://openrouter.ai/api/v1)");
         put("settings.api.key", "API Anahtarı:", "API Key:");
         put("settings.api.key.tip", "API anahtarınız (sağlayıcı gerektiriyorsa)", "Your API key (if the provider requires one)");
         put("settings.api.model", "Model:", "Model:");
@@ -220,9 +222,13 @@ public final class I18n {
         put("settings.gateway.clientsecret.tip", "Gateway API istemci sırrı", "Gateway API client secret");
         put("settings.gateway.subject", "İstenen Özne:", "Requested Subject:");
         put("settings.gateway.subject.tip", "Gateway API istenen öznesi", "Gateway API requested subject");
+        put("settings.gateway.url", "Gateway URL:", "Gateway URL:");
+        put("settings.gateway.url.tip", "Gateway'in sohbet uç noktası (tam URL)", "The gateway's chat endpoint (full URL)");
+        put("settings.gateway.tokenurl", "Token URL:", "Token URL:");
+        put("settings.gateway.tokenurl.tip", "OAuth token uç noktası (token-exchange), ör. https://sso.example.com/realms/x/protocol/openid-connect/token", "OAuth token endpoint (token exchange), e.g. https://sso.example.com/realms/x/protocol/openid-connect/token");
         put("settings.local.title", "Yerel AI Modeli Ayarları", "Local AI Model Settings");
         put("settings.local.preset", "Yerel Hazır Ayar:", "Local Preset:");
-        put("settings.local.preset.tip", "Yaygın yerel model sunucuları için hızlı hazır ayarlar", "Quick presets for common local model servers");
+        put("settings.local.preset.tip", "Yaygın yerel model sunucuları için hızlı hazır ayarlar (Ollama, LM Studio, llama.cpp, vLLM, LiteLLM)", "Quick presets for common local model servers (Ollama, LM Studio, llama.cpp, vLLM, LiteLLM)");
         put("settings.local.endpoint", "Yerel Uç Nokta:", "Local Endpoint:");
         put("settings.local.endpoint.tip", "OpenAI uyumlu temel URL, örn. http://localhost:11434/v1", "OpenAI-compatible base URL, e.g. http://localhost:11434/v1");
         put("settings.local.model", "Yerel Model:", "Local Model:");

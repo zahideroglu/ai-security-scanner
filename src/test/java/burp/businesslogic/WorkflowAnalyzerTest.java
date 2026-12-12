@@ -39,10 +39,8 @@ class WorkflowAnalyzerTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        // Log to file to ensure visibility - Use absolute path
-        String basePath = "/Users/administrator/Downloads/Burp exteniton/ai-security-scanner/";
-        stdout = new PrintWriter(new java.io.FileWriter(basePath + "debug_output.txt", true), true); // autoflush
-        stderr = new PrintWriter(new java.io.FileWriter(basePath + "debug_error.txt", true), true);
+        stdout = new PrintWriter(new java.io.StringWriter(), true);
+        stderr = new PrintWriter(new java.io.StringWriter(), true);
         workflowAnalyzer = new WorkflowAnalyzer(aiClient, helpers, stdout, stderr);
     }
 

@@ -38,7 +38,7 @@ class ChainAttackDetectorTest {
 
     @BeforeEach
     void setUp() {
-        chainAttackDetector = new ChainAttackDetector(callbacks, helpers, stdout, stderr);
+        chainAttackDetector = new ChainAttackDetector(callbacks, helpers, new burp.engine.SharedRateLimiter(1000), stdout, stderr);
     }
 
     @Test

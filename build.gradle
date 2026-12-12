@@ -49,6 +49,13 @@ jar {
     }
     
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    // Never ship credentials by accident. src/main/resources/secrets.json (gitignored) is only
+    // packed into the jar when you explicitly build an internal, pre-configured jar with:
+    //   ./gradlew jar -PbundleSecrets=true
+    if (!project.hasProperty('bundleSecrets') || project.property('bundleSecrets') != 'true') {
+        exclude 'secrets.json'
+    }
     
     archiveBaseName = 'appsechunter'
     archiveVersion = version

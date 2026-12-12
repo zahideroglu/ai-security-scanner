@@ -5,13 +5,20 @@ import javax.net.ssl.*;
 import java.io.*;
 import java.net.*;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import burp.llm.AnthropicCodec;
+import burp.llm.ProviderPreset;
+import burp.llm.SecretRedactor;
+
 /**
- * Universal AI API Client - supports hosted (OpenAI-compatible), local (Ollama/LM Studio/llama.cpp)
- * and enterprise gateway backends behind one interface.
+ * Universal AI API Client - supports hosted providers (OpenAI-compatible APIs plus Anthropic's
+ * native Messages API), local servers (Ollama / LM Studio / llama.cpp / vLLM / LiteLLM) and
+ * enterprise gateway backends behind one interface. Callers always get the Chat Completions
+ * shape back ({@code choices[0].message.content} + {@code usage}).
  *
  * @author Zahid Eroglu
  */
@@ -32,6 +39,16 @@ public class AiApiClient {
     // Gateway API client (optional)
     private GatewayTokenClient gatewayClient;
     private boolean useGateway;
+
+    // Provider wire format + auth header (from burp.llm.ProviderPreset). Defaults = OpenAI-compatible.
+    private ProviderPreset.WireFormat wireFormat = ProviderPreset.WireFormat.OPENAI;
+    private ProviderPreset.AuthStyle authStyle = ProviderPreset.AuthStyle.BEARER;
+    // Mask secrets/PII in prompts before they leave for a cloud provider (restored in answers).
+    private boolean redactSecrets;
+    // Learned from 400 errors: newer OpenAI models want max_completion_tokens and only the
+    // default temperature. Remembered per client so the fallback costs one extra call at most.
+    private volatile boolean useMaxCompletionTokens;
+    private volatile boolean omitTemperature;
 
     // Constructor for AI API
     public AiApiClient(String apiUrl, String apiKey, String model, int timeout, boolean allowInsecureSsl) {
@@ -73,8 +90,8 @@ public class AiApiClient {
      */
     public static AiApiClient createClient(Settings settings) {
         if ("gateway".equals(settings.getApiProvider())) {
-            return new AiApiClient(
-                    "https://your-keycloak.example.com/realms/your-realm/protocol/openid-connect/token",
+            AiApiClient client = new AiApiClient(
+                    settings.getGatewayTokenUrl(),
                     settings.getGatewayApiUrl(),
                     settings.getGatewayUsername(),
                     settings.getGatewayPassword(),
@@ -83,8 +100,10 @@ public class AiApiClient {
                     settings.getGatewayRequestedSubject(),
                     settings.getTimeout(),
                     settings.isAllowInsecureSsl());
+            client.configureGateway(settings.getGatewayModel(), SecretsProvider.gatewayEndpointCode());
+            return client;
         } else if ("local".equals(settings.getApiProvider())) {
-            // Local AI model (Ollama / LM Studio / llama.cpp - OpenAI compatible)
+            // Local AI model (Ollama / LM Studio / llama.cpp / vLLM / LiteLLM - OpenAI compatible)
             return new AiApiClient(
                     settings.getLocalApiUrl(),
                     settings.getLocalApiKey(),
@@ -92,13 +111,15 @@ public class AiApiClient {
                     settings.getTimeout(),
                     settings.isAllowInsecureSsl());
         } else {
-            // Default to AI API
-            return new AiApiClient(
+            // Hosted provider: wire format + auth header come from the selected preset.
+            AiApiClient client = new AiApiClient(
                     settings.getApiUrl(),
                     settings.getApiKey(),
                     settings.getModel(),
                     settings.getTimeout(),
                     settings.isAllowInsecureSsl());
+            client.applyPreset(ProviderPreset.hosted(settings.getHostedVendor()), settings.isRedactSecretsForCloud());
+            return client;
         }
     }
 
@@ -111,7 +132,7 @@ public class AiApiClient {
         if ("gateway".equals(settings.getApiProvider())) {
             this.useGateway = true;
             this.gatewayClient = new GatewayTokenClient(
-                    "https://your-keycloak.example.com/realms/your-realm/protocol/openid-connect/token",
+                    settings.getGatewayTokenUrl(),
                     settings.getGatewayApiUrl(),
                     settings.getGatewayUsername(),
                     settings.getGatewayPassword(),
@@ -120,18 +141,21 @@ public class AiApiClient {
                     settings.getGatewayRequestedSubject(),
                     settings.getTimeout(),
                     settings.isAllowInsecureSsl());
+            configureGateway(settings.getGatewayModel(), SecretsProvider.gatewayEndpointCode());
         } else if ("local".equals(settings.getApiProvider())) {
             this.useGateway = false;
             this.gatewayClient = null;
             this.apiUrl = settings.getLocalApiUrl();
             this.apiKey = settings.getLocalApiKey();
             this.model = settings.getLocalModel();
+            applyPreset(null, false);
         } else {
             this.useGateway = false;
             this.gatewayClient = null;
             this.apiUrl = settings.getApiUrl();
             this.apiKey = settings.getApiKey();
             this.model = settings.getModel();
+            applyPreset(ProviderPreset.hosted(settings.getHostedVendor()), settings.isRedactSecretsForCloud());
         }
         this.timeout = settings.getTimeout();
         this.allowInsecureSsl = settings.isAllowInsecureSsl();
@@ -139,6 +163,34 @@ public class AiApiClient {
         this.insecureSocketFactory = null;
         this.insecureHostnameVerifier = null;
         responseCache.clear();
+    }
+
+    /**
+     * Use the wire format and auth header of {@code preset} (null = plain OpenAI-compatible with a
+     * Bearer key) and turn secret masking on or off. Also forgets any learned OpenAI fallbacks.
+     */
+    public synchronized void applyPreset(ProviderPreset preset, boolean redactSecrets) {
+        this.wireFormat = preset != null ? preset.wireFormat : ProviderPreset.WireFormat.OPENAI;
+        this.authStyle = preset != null ? preset.authStyle : ProviderPreset.AuthStyle.BEARER;
+        this.redactSecrets = redactSecrets;
+        this.useMaxCompletionTokens = false;
+        this.omitTemperature = false;
+    }
+
+    /** Model id and optional envelope code for gateway mode. No-op for other providers. */
+    public void configureGateway(String gatewayModel, String endpointCode) {
+        if (gatewayClient != null) {
+            gatewayClient.setModel(gatewayModel);
+            gatewayClient.setEndpointCode(endpointCode);
+        }
+    }
+
+    public ProviderPreset.WireFormat getWireFormat() {
+        return wireFormat;
+    }
+
+    public boolean isRedactingSecrets() {
+        return redactSecrets;
     }
 
     /**
@@ -180,28 +232,16 @@ public class AiApiClient {
     }
 
     /**
-     * Send chat completion request to AI API
+     * Send a chat request to a hosted or local provider. Builds an OpenAI Chat Completions or an
+     * Anthropic Messages body depending on the preset, masks secrets first when enabled, and
+     * always returns the Chat Completions shape.
      */
     private JSONObject chatCompletionDirect(List<Message> messages, double temperature, int maxTokens, String modelOverride, int maxRetries) throws Exception {
-        String endpoint = apiUrl + "/chat/completions";
+        String useModel = (modelOverride != null && !modelOverride.trim().isEmpty()) ? modelOverride : model;
 
-        // Build request payload
-        JSONObject payload = new JSONObject();
-        payload.put("model", (modelOverride != null && !modelOverride.trim().isEmpty()) ? modelOverride : model);
-        payload.put("temperature", temperature);
-        payload.put("max_tokens", maxTokens);
-
-        JSONArray messagesArray = new JSONArray();
-        for (Message msg : messages) {
-            JSONObject msgObj = new JSONObject();
-            msgObj.put("role", msg.getRole());
-            msgObj.put("content", msg.getContent());
-            messagesArray.put(msgObj);
-        }
-        payload.put("messages", messagesArray);
-
-        // Check cache
-        String cacheKey = payload.toString();
+        // Cache on the ORIGINAL prompt, never the masked one: two prompts with different secrets
+        // can mask to the same text, and the cached answer holds restored (real) values.
+        String cacheKey = cacheKey(useModel, temperature, maxTokens, messages);
         synchronized (responseCache) {
             if (responseCache.containsKey(cacheKey)) {
                 AIUsageStats.getInstance().recordCacheHit(); // served free, no tokens
@@ -209,13 +249,29 @@ public class AiApiClient {
             }
         }
 
-        // Send HTTP request with retry
+        SecretRedactor redactor = redactSecrets ? new SecretRedactor() : null;
+        List<Message> outgoing = messages;
+        if (redactor != null) {
+            outgoing = new ArrayList<>(messages.size());
+            for (Message m : messages) {
+                outgoing.add(new Message(m.getRole(), redactor.redact(m.getContent())));
+            }
+        }
+
         JSONObject response;
         try {
-            response = sendRequestWithRetry(endpoint, payload.toString(), Math.max(1, maxRetries));
+            if (wireFormat == ProviderPreset.WireFormat.ANTHROPIC) {
+                response = sendAnthropic(useModel, outgoing, maxTokens, maxRetries);
+            } else {
+                response = sendOpenAi(useModel, outgoing, temperature, maxTokens, maxRetries);
+            }
         } catch (Exception e) {
             AIUsageStats.getInstance().recordFailure();
             throw e;
+        }
+
+        if (redactor != null && redactor.maskedCount() > 0) {
+            restoreContent(response, redactor);
         }
 
         // Count this real call and its token usage.
@@ -229,6 +285,85 @@ public class AiApiClient {
         }
 
         return response;
+    }
+
+    /** OpenAI-compatible Chat Completions call, with the newer-OpenAI-model fallbacks. */
+    private JSONObject sendOpenAi(String useModel, List<Message> messages, double temperature,
+                                  int maxTokens, int maxRetries) throws Exception {
+        String endpoint = apiUrl + "/chat/completions";
+        JSONArray messagesArray = new JSONArray();
+        for (Message msg : messages) {
+            JSONObject msgObj = new JSONObject();
+            msgObj.put("role", msg.getRole());
+            msgObj.put("content", msg.getContent());
+            messagesArray.put(msgObj);
+        }
+
+        // At most two adaptive retries: one per parameter the server may reject.
+        for (int adapt = 0; ; adapt++) {
+            JSONObject payload = new JSONObject();
+            payload.put("model", useModel);
+            if (!omitTemperature) payload.put("temperature", temperature);
+            payload.put(useMaxCompletionTokens ? "max_completion_tokens" : "max_tokens", maxTokens);
+            payload.put("messages", messagesArray);
+            try {
+                return sendRequestWithRetry(endpoint, payload.toString(), Math.max(1, maxRetries));
+            } catch (Exception e) {
+                if (adapt >= 2 || !learnFromBadRequest(e.getMessage())) throw e;
+            }
+        }
+    }
+
+    /**
+     * Inspect a 400 error body and flip the matching compatibility flag. Returns true when a
+     * flag changed (so a retry can succeed), false when the error is about something else.
+     */
+    boolean learnFromBadRequest(String error) {
+        if (error == null || !error.startsWith("API returned 400")) return false;
+        String e = error.toLowerCase();
+        if (!useMaxCompletionTokens && e.contains("max_tokens") && e.contains("max_completion_tokens")) {
+            useMaxCompletionTokens = true;
+            return true;
+        }
+        if (!omitTemperature && e.contains("temperature")
+                && (e.contains("unsupported") || e.contains("not support") || e.contains("only the default"))) {
+            omitTemperature = true;
+            return true;
+        }
+        return false;
+    }
+
+    /** Anthropic Messages API call; the answer is converted to the Chat Completions shape. */
+    private JSONObject sendAnthropic(String useModel, List<Message> messages, int maxTokens, int maxRetries) throws Exception {
+        List<AnthropicCodec.Turn> turns = new ArrayList<>(messages.size());
+        for (Message m : messages) {
+            turns.add(new AnthropicCodec.Turn(m.getRole(), m.getContent()));
+        }
+        JSONObject body = AnthropicCodec.buildRequest(useModel, turns, maxTokens);
+        JSONObject raw = sendRequestWithRetry(apiUrl + "/messages", body.toString(), Math.max(1, maxRetries));
+        return AnthropicCodec.toChatCompletion(raw);
+    }
+
+    /** Put masked values back into {@code choices[*].message.content}. */
+    private static void restoreContent(JSONObject response, SecretRedactor redactor) {
+        if (response == null) return;
+        JSONArray choices = response.optJSONArray("choices");
+        if (choices == null) return;
+        for (int i = 0; i < choices.length(); i++) {
+            JSONObject message = choices.optJSONObject(i) != null ? choices.getJSONObject(i).optJSONObject("message") : null;
+            if (message != null && message.opt("content") instanceof String) {
+                message.put("content", redactor.restore(message.getString("content")));
+            }
+        }
+    }
+
+    private String cacheKey(String useModel, double temperature, int maxTokens, List<Message> messages) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(wireFormat).append('|').append(useModel).append('|').append(temperature).append('|').append(maxTokens);
+        for (Message m : messages) {
+            sb.append('\u0000').append(m.getRole()).append('\u0001').append(m.getContent());
+        }
+        return sb.toString();
     }
 
     /**
@@ -442,11 +577,14 @@ public class AiApiClient {
      */
     public JSONArray getModels() throws Exception {
         if (useGateway) {
-            // Gateway serves a fixed model; return it as a synthetic list.
+            // Gateway serves its configured model; return it as a synthetic list.
             JSONArray arr = new JSONArray();
-            JSONObject m = new JSONObject();
-            m.put("id", "Qwen3-235B-FP8");
-            arr.put(m);
+            String gwModel = gatewayClient != null ? gatewayClient.getModel() : "";
+            if (gwModel != null && !gwModel.isEmpty()) {
+                JSONObject m = new JSONObject();
+                m.put("id", gwModel);
+                arr.put(m);
+            }
             return arr;
         }
         String endpoint = apiUrl + "/models";
@@ -589,8 +727,20 @@ public class AiApiClient {
         // so always send a non-Java User-Agent.
         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (compatible; AppSecHunter/2.0)");
         conn.setRequestProperty("Accept", "application/json");
+        if (authStyle == ProviderPreset.AuthStyle.X_API_KEY) {
+            conn.setRequestProperty("anthropic-version", AnthropicCodec.API_VERSION);
+        }
         if (apiKey != null && !apiKey.trim().isEmpty()) {
-            conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+            switch (authStyle) {
+                case X_API_KEY:
+                    conn.setRequestProperty("x-api-key", apiKey.trim());
+                    break;
+                case AZURE_API_KEY:
+                    conn.setRequestProperty("api-key", apiKey.trim());
+                    break;
+                default:
+                    conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim());
+            }
         }
     }
 
