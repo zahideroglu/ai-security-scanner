@@ -522,11 +522,104 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             });
             menu.add(loginProfileItem);
 
+            // 5) Burp AI style read-only helpers: explain the selection, explore this request.
+            menu.addSeparator();
+            addAiTaskItems(menu, invocation, true);
+
             menuItems.add(menu);
 
+        } else if (context == IContextMenuInvocation.CONTEXT_MESSAGE_EDITOR_RESPONSE ||
+                   context == IContextMenuInvocation.CONTEXT_MESSAGE_VIEWER_RESPONSE) {
+            JMenu menu = new JMenu("AppSecHunter");
+            addAiTaskItems(menu, invocation, false);
+            menuItems.add(menu);
+
+        } else if (context == IContextMenuInvocation.CONTEXT_SCANNER_RESULTS) {
+            IScanIssue[] issues = invocation.getSelectedIssues();
+            if (issues != null && issues.length > 0) {
+                JMenu menu = new JMenu("AppSecHunter");
+                JMenuItem exploreIssue = new JMenuItem(I18n.t("menu.ai.exploreIssue"));
+                exploreIssue.setToolTipText(I18n.t("menu.ai.exploreIssue.tip"));
+                exploreIssue.addActionListener(e -> exploreIssueWithAi(issues[0]));
+                menu.add(exploreIssue);
+                menuItems.add(menu);
+            }
         }
 
         return menuItems;
+    }
+
+    /** "Explain selection" (only when text is selected) and "Explore this request". Read-only. */
+    private void addAiTaskItems(JMenu menu, IContextMenuInvocation invocation, boolean inRequest) {
+        int[] bounds = invocation.getSelectionBounds();
+        boolean hasSelection = bounds != null && bounds.length == 2 && bounds[1] > bounds[0];
+        if (hasSelection) {
+            JMenuItem explain = new JMenuItem(I18n.t("menu.ai.explain"));
+            explain.setToolTipText(I18n.t("menu.ai.explain.tip"));
+            explain.addActionListener(e -> {
+                IHttpRequestResponse[] messages = invocation.getSelectedMessages();
+                if (messages == null || messages.length == 0) return;
+                byte[] raw = inRequest ? messages[0].getRequest() : messages[0].getResponse();
+                if (raw == null) return;
+                int start = Math.max(0, Math.min(bounds[0], raw.length));
+                int end = Math.max(start, Math.min(bounds[1], raw.length));
+                // Bounds are byte offsets; decode the slice and the whole message as UTF-8.
+                String all = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+                String selected = new String(raw, start, end - start, java.nio.charset.StandardCharsets.UTF_8);
+                runAiTask(I18n.t("menu.ai.explain.title", shorten(selected, 60)),
+                        burp.llm.ExplorePrompts.explainSelection(selected, inRequest, all, I18n.isTr()));
+            });
+            menu.add(explain);
+        }
+        JMenuItem explore = new JMenuItem(I18n.t("menu.ai.explore"));
+        explore.setToolTipText(I18n.t("menu.ai.explore.tip"));
+        explore.addActionListener(e -> {
+            IHttpRequestResponse[] messages = invocation.getSelectedMessages();
+            if (messages == null || messages.length == 0 || messages[0].getRequest() == null) return;
+            IHttpRequestResponse m = messages[0];
+            String url;
+            try { url = helpers.analyzeRequest(m).getUrl().toString(); } catch (Exception ex) { url = ""; }
+            runAiTask(I18n.t("menu.ai.explore.title", url),
+                    burp.llm.ExplorePrompts.exploreRequest(bytesToString(m.getRequest()),
+                            bytesToString(m.getResponse()), I18n.isTr()));
+        });
+        menu.add(explore);
+    }
+
+    /** "Explore issue" for a Burp Scanner finding. Read-only. */
+    private void exploreIssueWithAi(IScanIssue issue) {
+        IHttpRequestResponse[] evidence = issue.getHttpMessages();
+        IHttpRequestResponse first = (evidence != null && evidence.length > 0) ? evidence[0] : null;
+        String url = issue.getUrl() == null ? "" : issue.getUrl().toString();
+        runAiTask(I18n.t("menu.ai.exploreIssue.title", issue.getIssueName()),
+                burp.llm.ExplorePrompts.exploreIssue(issue.getIssueName(), issue.getSeverity(),
+                        issue.getConfidence(), url, issue.getIssueDetail(),
+                        first == null ? "" : bytesToString(first.getRequest()),
+                        first == null ? "" : bytesToString(first.getResponse()), I18n.isTr()));
+    }
+
+    /** Open the Copilot tab and hand it the task; tells the user when no AI provider is set up. */
+    private void runAiTask(String title, burp.llm.ExplorePrompts.Prompt prompt) {
+        SwingUtilities.invokeLater(() -> {
+            if (!isAiConfigured()) {
+                JOptionPane.showMessageDialog(mainTabbedPane, I18n.t("menu.ai.notConfigured"),
+                        "AppSecHunter", JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
+            AssistantPanel ap = assistantPanel;
+            if (ap == null) return;
+            mainTabbedPane.setSelectedComponent(ap);
+            ap.startTask(title, prompt);
+        });
+    }
+
+    private static String bytesToString(byte[] b) {
+        return b == null ? "" : new String(b, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static String shorten(String s, int max) {
+        String one = s.replaceAll("\\s+", " ").trim();
+        return one.length() <= max ? one : one.substring(0, max) + "…";
     }
 
     

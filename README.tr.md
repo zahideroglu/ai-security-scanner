@@ -96,6 +96,7 @@ export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Hom
    - **Hepsini Tara — Tam Otomatik** *(önerilen)* — tek onay, sonra kampanya arka planda: oto yetki-matrisi ve AI-çatı parmak izi her zaman; AI yapılandırılmışsa AI site avı ve tek bir birleşik erişim-kontrol koşusu (tek-kimlik IDOR, çapraz-sahip BOLA, zincir BOLA, ajan geçişi).
    - **Tara — Sadece bu istek (hızlı)** — seçili istek için hızlı deterministik tarama + AI playbook.
    - **Add Session (rol ekle — opsiyonel)** · **Login isteği olarak kaydet**.
+   - **Seçimi açıkla (AI)** · **Bu isteği keşfet (AI)** — Burp AI'daki Explainer/Explore gibi, hedefe istek göndermez. Yanıtta sağ tıkla da çalışır; Scanner bulgusunda **Bu bulguyu incele (AI)** çıkar. Cevap **Copilot** sekmesinde açılır, aynı konuda takip sorusu sorabilirsin. Çevredeki istek/yanıttaki kimlik bilgileri gizlenir; seçtiğin JWT yerelde çözülür.
 4. İlerlemeyi **Detection**'da izle; bulgular **Findings** ve Burp **Issues**'ta; rol × endpoint ızgarası **Yetki Matrisi**'nde; Fırsatlar/asistan **Copilot**'ta.
 
 ---

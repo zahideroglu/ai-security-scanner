@@ -582,6 +582,50 @@ public class AssistantPanel extends JPanel {
         }, "copilot-chat").start();
     }
 
+    /**
+     * Start a new on-demand AI task in the chat (Explain selection / Explore request / Explore issue).
+     * The conversation restarts with the task's own system prompt, so the user can ask follow-up
+     * questions about the same request or issue with the normal input box. Read-only: nothing is sent
+     * to the target. Safe to call from any thread.
+     */
+    public void startTask(final String title, final burp.llm.ExplorePrompts.Prompt prompt) {
+        if (prompt == null) return;
+        SwingUtilities.invokeLater(() -> {
+            if (input != null && !input.isEnabled()) {
+                notifyCopilot(I18n.t("copilot.task.busy"));
+                return;
+            }
+            history.clear();
+            history.add(new AiApiClient.Message("system", SYSTEM_PROMPT + "\n\n" + prompt.system));
+            history.add(new AiApiClient.Message("user", prompt.user));
+            appendStyled(I18n.t("copilot.role.you"), roleYouColor(), "▶ " + title);
+            setBusy(true);
+            final java.util.List<AiApiClient.Message> apiMessages = new ArrayList<AiApiClient.Message>(history);
+            final int maxTokens = Math.max(2000, settingsManager.getSettings().getEngineMaxTokens());
+            new Thread(() -> {
+                String reply;
+                boolean ok = true;
+                try {
+                    org.json.JSONObject resp = aiClient.chatCompletion(apiMessages, 0.3, maxTokens);
+                    reply = resp.getJSONArray("choices").getJSONObject(0)
+                            .getJSONObject("message").getString("content");
+                } catch (Exception e) {
+                    ok = false;
+                    stderr.println("[Copilot] task error: " + e.getMessage());
+                    reply = I18n.t("copilot.error.noReply", e.getMessage());
+                }
+                final String finalReply = reply;
+                final boolean finalOk = ok;
+                SwingUtilities.invokeLater(() -> {
+                    if (finalOk) history.add(new AiApiClient.Message("assistant", finalReply));
+                    appendStyled(I18n.t("copilot.role.copilot"), finalOk ? roleCopilotColor() : roleErrColor(), finalReply);
+                    setBusy(false); // clears the status line, so the follow-up hint goes after it
+                    if (finalOk) status.setText(I18n.t("copilot.task.followup"));
+                });
+            }, "copilot-task").start();
+        });
+    }
+
     /** Build a fresh per-message context block from the selected endpoint + target model + RAG. */
     private String buildCopilotContext(Opportunity op) {
         if (op == null) return "";
