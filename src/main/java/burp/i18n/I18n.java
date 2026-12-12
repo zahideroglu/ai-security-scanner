@@ -797,6 +797,28 @@ public final class I18n {
         put("run.status.running", "⏳ çalışıyor", "⏳ running");
         put("run.counter", "Gönderilen: {0} · Hata: {1}", "Sent: {0} · Errors: {1}");
         put("run.siteScan", "🌐 Site Taraması: {0}", "🌐 Site Scan: {0}");
+        // Scan task (burp.task): one target, the steps one after another
+        put("task.step.prepare", "Hazırlık", "Preparation");
+        put("task.step.surface", "Yüzey", "Surface");
+        put("task.step.matrix", "Yetki matrisi", "Authorization matrix");
+        put("task.step.access", "Çapraz-hesap erişimi", "Cross-account access");
+        put("task.step.heuristic", "Sezgisel tarama", "Heuristic scan");
+        put("task.step.agent", "Ajan incelemesi", "Agent review");
+        put("task.skip.noAi", "Atlandı: AI modeli yapılandırılmamış", "Skipped: no AI model configured");
+        put("task.skip.heuristicOff", "Atlandı: sezgisel katman kapalı", "Skipped: the heuristic layer is off");
+        put("task.step.failed", "Adım hata verdi; ayrıntı Burp'ün Errors sekmesinde. Sonraki adıma geçildi.", "The step failed; details are in Burp's Errors tab. Moved on to the next step.");
+        put("task.step.stopped", "Durduruldu", "Stopped");
+        put("task.sum.prepare", "{0} kimlik hazır", "{0} identities ready");
+        put("task.sum.prepare.none", "Kimlik bulunamadı; yalnız oturumsuz testler yapılır", "No identity found; only anonymous tests will run");
+        put("task.sum.surface", "{0} uç nokta", "{0} endpoints");
+        put("task.sum.matrix", "{0} uç nokta × {1} kimlik", "{0} endpoints × {1} identities");
+        put("task.sum.findings", "{0} doğrulandı · {1} incele", "{0} confirmed · {1} to review");
+        put("task.sum.none", "bulgu yok", "no findings");
+        put("task.heuristic.seedSkipped", "Başlangıç isteği ({0}) salt-okunur modda yeniden gönderilmedi.", "The starting request ({0}) was not re-sent in read-only mode.");
+        put("task.agent.noModel", "Sahiplik modeli yok; ajan yalnız uç nokta bazında çalışıyor.", "No ownership model; the agent works endpoint by endpoint only.");
+        put("task.agent.aiDown", "AI modeline ulaşılamadı; ajan incelemesi yapılamadı. Ayarlar'dan bağlantıyı sınayın.", "The AI model could not be reached; the agent review did not run. Test the connection in Settings.");
+        put("task.agent.aiPartial", "{0} / {1} ajan koşusunda AI yanıt vermedi", "the AI did not answer in {0} of {1} agent runs");
+        put("task.agent.noSiteHunt", "Sezgisel katman açık: uç nokta bazlı ajan avı çalıştırılmadı.", "The heuristic layer is on: the endpoint-by-endpoint agent hunt was not run.");
         put("run.endpointsScanned", "{0} / {1} uç tarandı", "{0} / {1} endpoints scanned");
         put("run.site.stopped", "Durduruldu — {0} bulgu", "Stopped — {0} findings");
         put("run.site.completed", "Tamamlandı — {0} bulgu", "Completed — {0} findings");

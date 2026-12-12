@@ -270,8 +270,10 @@ public class AIFalsePositiveFilter {
         agg.needsManualReview = manual || (yes != 0 && yes != votes); // a split vote warrants a human look
         agg.reasoning = "Adversarial oylama " + yes + "/" + votes
                 + (agg.isValidVulnerability ? " (DOĞRULANDI)" : " (reddedildi)") + ". " + reasons.toString().trim();
+        // "false-positive" was printed even when no lens could be asked at all — which reads as a refutation.
         stdout.println("[*] BOLA/IDOR consensus: " + yes + "/" + votes + " -> "
-                + (agg.isValidVulnerability ? "real" : "false-positive"));
+                + (agg.verificationUnavailable ? "unavailable (" + unavail + " of " + votes + " lenses got no answer)"
+                   : agg.isValidVulnerability ? "real" : "false-positive"));
         return agg;
     }
 

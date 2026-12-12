@@ -1,6 +1,5 @@
 package burp.ambient;
 
-import burp.DetectionRunView;
 import burp.Finding;
 import burp.IBurpExtenderCallbacks;
 import burp.IExtensionHelpers;
@@ -98,10 +97,26 @@ public final class SiteAgentOrchestrator {
     /** True if the most recent {@link #huntEndpoint} stopped because the AI back-end was unusable (requeue + retry later). */
     public boolean wasAiUnavailable() { return aiUnavailable; }
 
+    /** What one endpoint hunt produced. Returned per call, so concurrent hunts do not share a status flag. */
+    public static final class HuntResult {
+        public final List<Finding> findings = new ArrayList<Finding>();
+        /** The AI back-end was unusable for at least one playbook run on this endpoint. */
+        public boolean aiUnavailable = false;
+        /** How many agent runs (playbooks) were started on this endpoint. */
+        public int agentRuns = 0;
+    }
+
     /** Run the agentic pentester on ONE endpoint, specialized by the routed playbook(s). */
     public List<Finding> huntEndpoint(IHttpRequestResponse base, int seedIndex, StageListener listener) {
-        List<Finding> all = new ArrayList<Finding>();
-        aiUnavailable = false;
+        HuntResult r = hunt(base, seedIndex, listener);
+        aiUnavailable = r.aiUnavailable; // last-call status, read by the single-threaded background hunter
+        return r.findings;
+    }
+
+    /** Like {@link #huntEndpoint}, with the outcome returned instead of left in a shared field. */
+    public HuntResult hunt(IHttpRequestResponse base, int seedIndex, StageListener listener) {
+        HuntResult result = new HuntResult();
+        List<Finding> all = result.findings;
         try {
             IRequestInfo ri = helpers.analyzeRequest(base);
             boolean haveSessions = sessions != null && sessions.getSessions() != null
@@ -113,7 +128,7 @@ public final class SiteAgentOrchestrator {
             if (chosen.isEmpty()) {
                 if (stdout != null) stdout.println("[orchestrator] no eligible playbook for "
                         + ri.getMethod() + " " + ri.getUrl().getPath());
-                return all;
+                return result;
             }
             if (stdout != null) {
                 List<String> ids = new ArrayList<String>();
@@ -132,14 +147,15 @@ public final class SiteAgentOrchestrator {
                 engine.setForceSafeMode(forceSafeMode);
                 if (accessModel != null) engine.setAccessModel(accessModel);
                 List<Finding> fs = engine.run(base, "ambient-hunt", listener);
+                result.agentRuns++;
                 if (fs != null) all.addAll(fs);
-                if (engine.wasAiUnavailable()) aiUnavailable = true; // surface to the hunter for requeue
+                if (engine.wasAiUnavailable()) result.aiUnavailable = true; // surface to the hunter for requeue
 
             }
         } catch (Exception e) {
             if (stderr != null) stderr.println("[orchestrator] huntEndpoint error: " + e.getMessage());
         }
-        return all;
+        return result;
     }
 
     // ----- routing ---------------------------------------------------------
@@ -197,6 +213,7 @@ public final class SiteAgentOrchestrator {
     }
 
     private boolean aborted(StageListener l) {
-        return (l instanceof DetectionRunView) && ((DetectionRunView) l).isAborted();
+        // Any listener can carry a Stop (a run view, a task step) — not only the Swing run view.
+        return burp.engine.RunControl.stopped(l);
     }
 }

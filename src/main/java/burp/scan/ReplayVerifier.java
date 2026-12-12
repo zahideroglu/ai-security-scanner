@@ -55,7 +55,19 @@ public class ReplayVerifier {
         this.stderr = stderr;
     }
 
+    /** Read-only re-check: nothing but GET / HEAD / OPTIONS is sent again. */
     public Outcome verify(Finding f) {
+        return verify(f, false);
+    }
+
+    /**
+     * @param testEnvConsent whether the run this finding came from had the test-environment consent. The
+     *                       re-check sends the recorded requests a second time, so it follows the same rule
+     *                       as the probing that produced them ({@link MethodPolicy#idSwapAllowed}): reads
+     *                       always, POST only with consent, PUT / PATCH / DELETE never — a bundle holding
+     *                       any other request is not re-sent at all.
+     */
+    public Outcome verify(Finding f, boolean testEnvConsent) {
         try {
             if (f == null) return Outcome.UNAVAILABLE;
             List<ReproStep> steps = f.getReproSteps();
@@ -69,6 +81,12 @@ public class ReplayVerifier {
             if (attack == null || !attack.hasRequest()) return Outcome.UNAVAILABLE;
             if (control == null || !control.hasRequest()) return Outcome.UNAVAILABLE;
             if (own == null || !own.hasRequest()) return Outcome.UNAVAILABLE;
+
+            for (ReproStep step : new ReproStep[]{own, attack, control}) {
+                if (!MethodPolicy.idSwapAllowed(methodOf(step.getRequest()), testEnvConsent)) {
+                    return Outcome.UNAVAILABLE;
+                }
+            }
 
             String host = attack.getHost();
             if (host == null || host.isEmpty()) return Outcome.UNAVAILABLE;
@@ -118,6 +136,15 @@ public class ReplayVerifier {
     private static ReproStep find(List<ReproStep> steps, ReproStep.Role role) {
         for (ReproStep s : steps) if (s.getRole() == role) return s;
         return null;
+    }
+
+    /** Method on the request line; "" when there is none (which no policy allows). */
+    static String methodOf(byte[] request) {
+        if (request == null) return "";
+        int end = 0;
+        while (end < request.length && end < 32 && request[end] != ' ' && request[end] != '\r' && request[end] != '\n') end++;
+        if (end == 0 || end >= request.length || request[end] != ' ') return "";
+        return new String(request, 0, end, StandardCharsets.ISO_8859_1);
     }
 
     private byte[] resend(IHttpService svc, byte[] request) {

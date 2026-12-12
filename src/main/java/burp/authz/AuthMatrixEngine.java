@@ -108,7 +108,7 @@ public class AuthMatrixEngine {
         try {
             List<Future<AuthMatrix.Row>> futures = new ArrayList<>();
             for (IHttpRequestResponse ep : targets) {
-                futures.add(pool.submit(() -> buildRow(ep, ordered)));
+                futures.add(pool.submit(() -> buildRow(ep, ordered, listener)));
             }
             int done = 0;
             for (Future<AuthMatrix.Row> f : futures) {
@@ -143,7 +143,12 @@ public class AuthMatrixEngine {
         return burp.engine.RunControl.stopped(l);
     }
 
-    private AuthMatrix.Row buildRow(IHttpRequestResponse ep, List<UserSession> roles) {
+    /**
+     * One endpoint replayed under every role. Returns null when the run was stopped part-way: a row with
+     * missing cells must not reach the oracle, which would read the gaps as a difference between roles.
+     */
+    private AuthMatrix.Row buildRow(IHttpRequestResponse ep, List<UserSession> roles, StageListener listener) {
+        if (isAborted(listener)) return null; // queued behind Stop: send nothing
         IRequestInfo ri = helpers.analyzeRequest(ep);
         String method = ri.getMethod();
         String url = ri.getUrl().toString();
@@ -157,7 +162,10 @@ public class AuthMatrixEngine {
                 row.byRole.put(r.roleName, new AuthMatrix.Cell());
                 continue;
             }
+            // Stop takes effect between requests, not only between endpoints.
+            if (isAborted(listener)) return null;
             rateLimiter.acquire();
+            if (isAborted(listener)) return null; // stopped while waiting for a slot
             AuthMatrix.Cell cell;
             long t0 = System.nanoTime();
             int st = 0;

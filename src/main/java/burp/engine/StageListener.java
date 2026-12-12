@@ -48,4 +48,20 @@ public interface StageListener {
 
     /** Raw request/response bytes for the finished probe (for UI preview). */
     default void onTestResult(int rowId, byte[] rawRequest, byte[] rawResponse) {}
+
+    // ----- whole-site runs (many endpoints under one observer) --------------------------------------
+    // Defaults do nothing, so an engine can report site-level progress to ANY listener. These used to exist
+    // only on the Swing run view, which tied every site-wide scan to that one class.
+
+    /** A site-wide run over {@code total} endpoints is starting. */
+    default void prepareSiteScan(String title, int total) {}
+
+    /** One line for the run's log. */
+    default void siteLog(String line) {}
+
+    /** Short "where are we" text (e.g. "12 / 48"). */
+    default void siteStatus(String status) {}
+
+    /** The site-wide run ended. */
+    default void siteDone(int findings, boolean abortedEarly) {}
 }
