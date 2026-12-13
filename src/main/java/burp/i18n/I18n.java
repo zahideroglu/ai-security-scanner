@@ -381,6 +381,22 @@ public final class I18n {
                         + "vurguyla Burp Site map'ine eklenir; Repeater'a gönderip tekrar edebilirsin.",
                 "Every request from an agent run you started is added to Burp's site map with an "
                         + "'AppSec Hunter agent' comment and a cyan highlight, ready to send to Repeater.");
+        put("settings.skills.title", "Ajan becerileri", "Agent skills");
+        put("settings.skills.bundled", "Hazır beceriler: {0}.", "Bundled skills: {0}.");
+        put("settings.skills.load", "Kendi becerilerimi klasörden yükle", "Load my own skills from a folder");
+        put("settings.skills.load.tip",
+                "Klasördeki her .md dosyası bir beceridir; aynı id'li hazır beceriyi değiştirir. Dosyadaki 'when:' "
+                        + "satırı becerinin hangi isteklerde çalışacağını söyler. Değişiklik bir sonraki taramada geçerli olur.",
+                "Each .md file in the folder is a skill; one with the same id replaces the bundled skill. The "
+                        + "file's 'when:' line says which requests it runs on. Changes apply from the next scan.");
+        put("settings.skills.dir", "Beceri klasörü:", "Skills folder:");
+        put("settings.skills.example", "Örnek beceri oluştur", "Create an example skill");
+        put("settings.skills.example.tip", "Klasöre düzenleyebileceğin bir my-skill.md şablonu yazar.",
+                "Writes a my-skill.md template you can edit into the folder.");
+        put("settings.skills.example.done", "Şablon yazıldı: {0}", "Template written: {0}");
+        put("settings.skills.example.exists", "Bu dosya zaten var, üzerine yazılmadı: {0}",
+                "This file already exists and was not overwritten: {0}");
+        put("settings.skills.example.failed", "Şablon yazılamadı: {0}", "Could not write the template: {0}");
         put("agent.approve.title", "AI ajanı bir istek göndermek istiyor", "The AI agent wants to send a request");
         put("agent.approve.host", "Host:", "Host:");
         put("agent.approve.tool", "Araç:", "Tool:");

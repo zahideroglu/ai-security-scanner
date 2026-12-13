@@ -31,8 +31,16 @@ public class PlaybookLibrary {
             "auth-jwt",
             "bola-multisession",
             "multistep-chain",
-            "mass-assignment"
+            "mass-assignment",
+            "ssrf",
+            "graphql",
+            "oauth",
+            "file-upload",
+            "race-condition"
     };
+
+    /** The bundled skill ids, in manifest order (for the settings list and tests). */
+    public static String[] bundledIds() { return BUNDLED.clone(); }
 
     private final LinkedHashMap<String, Playbook> byId = new LinkedHashMap<>();
 

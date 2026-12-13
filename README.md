@@ -355,6 +355,28 @@ The two AI items also appear on a **response** (right-click in the response view
 - **Visible in Burp**: requests from an agent run you started are added to the site map with an `AppSec Hunter agent: …` comment and a cyan highlight, so you can send them to Repeater. Turn it off with the site-map checkbox.
 - The background hunter never asks: nobody is watching it, so a request that would need approval is not sent. In Manual mode it therefore sends nothing; in Smart and Autonomous it stays read-only, as before.
 
+### Agent skills
+
+A skill is a Markdown file that tells the agent how to hunt one class of flaw on an endpoint. The router picks the skills that fit each request, so a GraphQL skill only runs on GraphQL traffic.
+
+| Skill | Runs on | Highlights |
+|---|---|---|
+| Access control / IDOR | ids in the path or parameters | ownership oracle, cross-account replay |
+| BOLA (multi-session) | ids, with two or more saved identities | replays as each saved session |
+| Business logic | write requests with a body, price/quantity fields | negative and boundary values, workflow skips |
+| Authentication & JWT | a real JWT in the request | alg/kid/claim tampering |
+| Mass assignment | write requests with a body | hidden role/owner fields |
+| Multi-step chain | a few seed endpoints | chained flows |
+| **SSRF** | URL-like parameters | Burp Collaborator payloads and polling when available (Burp Pro) |
+| **GraphQL** | GraphQL paths or bodies | introspection, field suggestions, object-level access, batching |
+| **OAuth / OpenID** | `/oauth`, `/authorize`, `redirect_uri`, `client_id`… | redirect_uri tricks, missing state/PKCE, code reuse |
+| **File upload** | `multipart/form-data` | extension/content-type checks, stored XSS via SVG/HTML, path traversal in names |
+| **Race condition** | write requests | `send_burst`: up to 10 copies released together, compared by status and length |
+
+- **Your own skills**: **Settings → Agent skills → Load my own skills from a folder**. Every `.md` file there is a skill; one with the same `id` replaces the bundled one. **Create an example skill** writes an editable `my-skill.md` template. The format and the `when:` signals are in [docs/skills.md](docs/skills.md).
+- Skills that need a state-changing request (file upload, race condition, or any skill whose `when:` names `write` or `multipart`) are left out of read-only runs, such as the background hunter.
+- `send_burst` goes through the same scope check, request guard and approval as a single request; in Smart mode a burst of POSTs asks once, showing the copy count.
+
 ---
 
 ## 🖥️ Tabs
@@ -405,7 +427,7 @@ Every provider returns the same internal shape, so all features (agent, playbook
 **🛰️ Ambient Security Copilot** (Settings → Detection Engine → Ambient card)
 - Passive triage, the autonomous hunter, **scope-only** and the **shared rate limiter** are **always-on** *(2026-06-25)* — their on/off checkboxes were removed. Stop the hunter at runtime from the **Copilot panel kill switch**.
 - **Opportunity min score** (default 35), **concurrency**, **token budget**, **time budget** (minutes; both budgets default to 0 = unlimited), and **playbook router mode** (`all` / `heuristic` / `ai`) remain tunable here.
-- **Playbooks**: the bundled set ships in the jar. Loading external `*.md` playbooks is implemented but has no UI switch yet.
+- **Skills (playbooks)**: the bundled set ships in the jar; load your own from a folder in **Settings → Agent skills** (see [docs/skills.md](docs/skills.md)).
 
 ---
 
@@ -511,6 +533,15 @@ src/main/resources/
 
 **Changed (AI agent control)**
 - With the default Smart mode, an agent run you start asks before a request that can change state; before, it sent it without asking. Choose Autonomous for the old behaviour.
+
+**Added (agent skills)**
+- **Five new skills**: SSRF, GraphQL, OAuth/OpenID, file upload and race condition, each routed by request signals.
+- **`when:` line** in a skill's front matter (`jwt`, `id`, `body`, `econ`, `write`, `url-param`, `graphql`, `multipart`, `oauth`, `auth`, `any`) decides where it runs; the router's signal detection is now a pure, tested function (`PlaybookRouter.computeSignals`).
+- **Agent tools** `send_burst` (concurrent copies for race conditions), `oob_payload` and `oob_check` (Burp Collaborator, when the edition has it).
+- **Settings → Agent skills**: load your own skills from a folder and create an example skill; [docs/skills.md](docs/skills.md) documents the format.
+
+**Changed (agent skills)**
+- Read-only runs skip skills that need state-changing requests instead of spending model calls on requests that would be refused.
 
 ---
 

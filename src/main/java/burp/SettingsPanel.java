@@ -114,6 +114,9 @@ public class SettingsPanel extends JPanel {
     private JComboBox<String> agentSendPolicyCombo;
     private JComboBox<String> agentReplayPolicyCombo;
     private JCheckBox agentSiteMapCheckBox;
+    // Skills: the bundled set plus the tester's own .md skills from a folder.
+    private JCheckBox userSkillsCheckBox;
+    private JTextField userSkillsDirField;
     private Runnable ambientApplyHook;
     private Runnable languageApplyHook;
     private JComboBox<String> languageComboBox;
@@ -1010,6 +1013,36 @@ public class SettingsPanel extends JPanel {
         agentSiteMapCheckBox.setToolTipText(tip(I18n.t("settings.agentctl.sitemap.tip")));
         panel.add(agentSiteMapCheckBox);
 
+        // ── Skills: bundled list + the tester's own skills folder ──
+        panel.add(Box.createVerticalStrut(12));
+        JLabel skillsLabel = I18nUI.text(new JLabel(), "settings.skills.title");
+        skillsLabel.setFont(new Font("Segoe UI", Font.BOLD, 12));
+        skillsLabel.setForeground(ColorScheme.TEXT_PRIMARY);
+        skillsLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        panel.add(skillsLabel);
+        JTextArea bundledNote = new JTextArea(I18n.t("settings.skills.bundled", bundledSkillTitles()));
+        bundledNote.setEditable(false);
+        bundledNote.setOpaque(false);
+        bundledNote.setLineWrap(true);
+        bundledNote.setWrapStyleWord(true);
+        bundledNote.setFont(new Font("Segoe UI", Font.PLAIN, 11));
+        bundledNote.setForeground(ColorScheme.TEXT_SECONDARY);
+        bundledNote.setAlignmentX(Component.LEFT_ALIGNMENT);
+        panel.add(bundledNote);
+        panel.add(Box.createVerticalStrut(4));
+        userSkillsCheckBox = createCheckBox(I18n.t("settings.skills.load"));
+        userSkillsCheckBox.setToolTipText(tip(I18n.t("settings.skills.load.tip")));
+        panel.add(userSkillsCheckBox);
+        panel.add(Box.createVerticalStrut(4));
+        panel.add(createLabeledField(I18n.t("settings.skills.dir"), userSkillsDirField = new JTextField(30),
+                I18n.t("settings.skills.load.tip")));
+        panel.add(Box.createVerticalStrut(4));
+        JButton exampleSkillBtn = new JButton(I18n.t("settings.skills.example"));
+        exampleSkillBtn.setToolTipText(tip(I18n.t("settings.skills.example.tip")));
+        exampleSkillBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
+        exampleSkillBtn.addActionListener(e -> createExampleSkill());
+        panel.add(exampleSkillBtn);
+
         panel.add(Box.createVerticalStrut(6));
         heuristicScanCheckBox = createCheckBox(I18n.t("settings.scan.heuristic"));
         heuristicScanCheckBox.setToolTipText(tip(I18n.t("settings.scan.heuristic.tip")));
@@ -1084,6 +1117,39 @@ public class SettingsPanel extends JPanel {
         return panel;
     }
     
+    /** Titles of the skills shipped in the jar, comma separated. */
+    private String bundledSkillTitles() {
+        StringBuilder sb = new StringBuilder();
+        for (burp.playbook.Playbook p : burp.playbook.PlaybookLibrary.load(null, null).all()) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(p.title);
+        }
+        return sb.toString();
+    }
+
+    /** Writes the skill template into the skills folder (never over an existing file) and says where. */
+    private void createExampleSkill() {
+        String dirText = userSkillsDirField.getText().trim();
+        if (dirText.isEmpty()) return;
+        try {
+            java.io.File dir = new java.io.File(dirText);
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("cannot create " + dir);
+            java.io.File out = new java.io.File(dir, "my-skill.md");
+            if (out.exists()) {
+                JOptionPane.showMessageDialog(this, I18n.t("settings.skills.example.exists", out.getAbsolutePath()));
+                return;
+            }
+            try (java.io.InputStream is = getClass().getResourceAsStream("/skill-template.md")) {
+                if (is == null) throw new java.io.IOException("template missing from the jar");
+                java.nio.file.Files.copy(is, out.toPath());
+            }
+            JOptionPane.showMessageDialog(this, I18n.t("settings.skills.example.done", out.getAbsolutePath()));
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(this, I18n.t("settings.skills.example.failed", ex.getMessage()),
+                    I18n.t("settings.skills.title"), JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
     /** Labels for {@link burp.engine.AgentControl.ToolPolicy}, in enum order. */
     private static String[] policyLabels() {
         return new String[]{
@@ -1337,6 +1403,8 @@ public class SettingsPanel extends JPanel {
             agentSendPolicyCombo.setSelectedIndex(currentSettings.getAgentApprovalSendRequest().ordinal());
             agentReplayPolicyCombo.setSelectedIndex(currentSettings.getAgentApprovalReplay().ordinal());
             agentSiteMapCheckBox.setSelected(currentSettings.isAgentLogToSiteMap());
+            userSkillsCheckBox.setSelected(currentSettings.isAgentLoadExternalPlaybooks());
+            userSkillsDirField.setText(currentSettings.getAgentPlaybookDir());
 
             stdout.println("[Settings] Loaded successfully");
         } catch (Exception e) {
@@ -1432,6 +1500,10 @@ public class SettingsPanel extends JPanel {
             currentSettings.setAgentApprovalReplay(
                     burp.engine.AgentControl.ToolPolicy.values()[Math.max(0, agentReplayPolicyCombo.getSelectedIndex())]);
             currentSettings.setAgentLogToSiteMap(agentSiteMapCheckBox.isSelected());
+            currentSettings.setAgentLoadExternalPlaybooks(userSkillsCheckBox.isSelected());
+            if (!userSkillsDirField.getText().trim().isEmpty()) {
+                currentSettings.setAgentPlaybookDir(userSkillsDirField.getText().trim());
+            }
 
             // Save to file
             settingsManager.saveSettings(currentSettings);

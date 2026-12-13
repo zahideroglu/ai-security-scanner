@@ -125,6 +125,8 @@ public final class SiteAgentOrchestrator {
 
             List<Playbook> eligible = router.eligible(library, seedIndex);
             List<Playbook> chosen = route(router, eligible, ri, base);
+            // Read-only runs refuse every state-changing request, so skills that need one would only cost calls.
+            if (forceSafeMode) chosen = PlaybookRouter.dropStateChanging(chosen);
             if (chosen.isEmpty()) {
                 if (stdout != null) stdout.println("[orchestrator] no eligible playbook for "
                         + ri.getMethod() + " " + ri.getUrl().getPath());
