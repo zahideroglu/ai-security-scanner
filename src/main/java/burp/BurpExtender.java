@@ -392,9 +392,12 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             mainTabbedPane.setComponentAt(2, authMatrixPanel);
 
             // Copilot (tab 3) — stop old refresh timer, rebuild, re-attach the hunter.
-            if (assistantPanel != null) assistantPanel.stopRefreshTimer();
+            AssistantPanel previousAssistant = assistantPanel;
+            if (previousAssistant != null) previousAssistant.stopRefreshTimer();
             assistantPanel = new AssistantPanel(callbacks, aiClient, scanManager, databaseManager,
                     targetModel, opportunityQueue, detectionPanel, settingsManager, stdout, stderr);
+            // Keep the open conversation (and any answer still on its way) across the language switch.
+            assistantPanel.adoptFrom(previousAssistant);
             if (backgroundHunter != null) assistantPanel.setHunter(backgroundHunter);
             assistantPanel.setIntrusiveConsent(this::confirmIntrusiveIfNeeded);
             mainTabbedPane.setComponentAt(3, assistantPanel);

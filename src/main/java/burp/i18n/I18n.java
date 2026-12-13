@@ -128,8 +128,8 @@ public final class I18n {
                 "Bu özellik için bir yapay zekâ sağlayıcısı gerekli. Ayarlar → API'den yerel model, API anahtarı "
                         + "veya gateway seç.",
                 "This needs an AI provider. Pick a local model, an API key or a gateway in Settings → API.");
-        put("copilot.task.busy", "Copilot şu an başka bir yanıt bekliyor, bitince tekrar dene.",
-                "The Copilot is still answering, try again when it is done.");
+        put("copilot.task.queued", "Copilot şu an yanıt veriyor; bu görev sıraya alındı, bitince başlayacak.",
+                "The Copilot is still answering; this task is queued and starts when it is done.");
         put("copilot.task.followup", "Aynı konuda takip sorusu sorabilirsin.",
                 "You can ask a follow-up question about the same item.");
         put("menu.loginprofile.tip",
