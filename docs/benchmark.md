@@ -41,8 +41,34 @@ Her hedef için elle küratörlü bir **ground-truth listesi** tutulur: `{endpoi
 > Not: Otomatik `BenchmarkRunner` (Burp'süz, fixture'a karşı recall/precision hesaplayan
 > test modülü) henüz yazılmadı — şimdilik manuel scorecard. JDK ayrımı: jar=JDK8, testler=JDK12.
 
+## Yerel model ile Juice Shop koşusu (Burp AT karşılaştırması)
+
+Amaç: "Burp AT'ye para vermeden kendi modelinle benzer iş" iddiasını sayıyla göstermek. Hazır dosyalar:
+
+- `benchmark/juice-shop/docker-compose.yml`: Juice Shop'u yalnızca `127.0.0.1:3000` üzerinde açar.
+- `benchmark/juice-shop/ground-truth.json`: ajanın becerilerinin bulması gereken 13 Juice Shop açığı (sepet IDOR'u,
+  sahte geri bildirim, negatif miktar, admin kaydı, imzasız JWT, dosya yükleme, profil resmi SSRF'i, çoklu beğeni
+  yarışı…). Her satır Juice Shop'un kendi challenge listesine ve route'larına dayanır.
+- `benchmark/score.py`: Bulgular sekmesinden alınan SARIF dışa aktarımını bu listeye karşı puanlar
+  (recall, precision, severity doğruluğu, uydurma-kritik). Yalnızca Python standart kütüphanesi.
+
+Adımlar:
+
+1. `docker compose -f benchmark/juice-shop/docker-compose.yml up -d`
+2. Burp'te scope'u `http://localhost:3000` yap. Juice Shop'ta iki hesap aç, ikisiyle de gez (sepete ürün ekle,
+   geri bildirim ve yorum yaz, profil resmi URL'si gir, dosya yükle). İki hesap için Login Profile tanımla.
+3. Ayarlar: sağlayıcı ve model (ör. Ollama + bir kod/akıl yürütme modeli), **AI agent control → Autonomous** ve
+   test ortamı onayı (yalnızca bu yerel hedef için), efor **High**.
+4. "Hepsini Tara" ile tek koşu. Bitince Bulgular sekmesinden **SARIF** olarak dışa aktar.
+5. `python3 benchmark/score.py bulgular.sarif benchmark/juice-shop/ground-truth.json`
+6. Sonucu aşağıdaki tabloya model, donanım, süre ve istek sayısıyla bir satır olarak ekle. Karşılaştırma için aynı
+   adımları bulut modeliyle ve (varsa) Burp AT ile tekrarla; Burp AT satırına harcanan krediyi yaz.
+
+Puanlama notu: eşleşmeyen her bulgu precision'da yanlış pozitif sayılır; tabloya yazmadan önce eşleşmeyenleri
+elle gözden geçir. Gerçek bir açık listede yoksa ground-truth'a ekle, puanı yeniden hesapla.
+
 ## Koşu Geçmişi
 
-| Tarih | Hedef | Recall | Precision | Severity doğr. | Uydurma-kritik | Not |
-|---|---|---|---|---|---|---|
-| _(ilk koşu buraya)_ | | | | | | |
+| Tarih | Hedef | Model (sağlayıcı) | Recall | Precision | Severity doğr. | Uydurma-kritik | Süre / istek | Maliyet | Not |
+|---|---|---|---|---|---|---|---|---|---|
+| _(ilk koşu buraya)_ | | | | | | | | | |

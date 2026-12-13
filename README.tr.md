@@ -15,6 +15,17 @@
 
 ---
 
+## 🤖 Kendi modelinle Burp AT tarzı ajan
+
+PortSwigger'ın Burp AT'si testi Burp'ün araçlarıyla planlayıp yürütür; PortSwigger'ın AI altyapısında çalışır ve AI kredisiyle ücretlendirilir (Professional lisansla aylık bir başlangıç kotası, sonrası paket veya ek kredi). AppSec Hunter aynı çalışma biçimini **senin seçtiğin modelle** sunmayı hedefler: kendi makinendeki yerel model (Ollama, LM Studio, llama.cpp, vLLM) ya da Anthropic, OpenAI, Gemini, Azure OpenAI, OpenRouter, Mistral gibi sağlayıcılar için kendi API anahtarın.
+
+- **Maliyet**: kredi yok; yerel modelde kendi donanımın, bulutta kendi sağlayıcı faturan.
+- **Gizlilik**: yerel modelde trafik makineden çıkmaz; bulut çağrılarında sırlar önce maskelenir.
+- **Aynı giriş noktaları**: sağ tık ile **Seçimi açıkla**, **Bu isteği keşfet**, **Bu bulguyu incele**; Manuel/Akıllı/Otonom ajan modları ve kendi Markdown becerilerin.
+- **Ölçüm**: tespit kalitesi henüz ölçülmedi; [Juice Shop karşılaştırması](docs/benchmark.md) çalıştırılmaya hazır, sonuç tablosu boş.
+
+Burp AT bilgileri PortSwigger'ın Aralık 2026 belgelerinden alınmıştır. AppSec Hunter bağımsız bir projedir, PortSwigger ile ilişkisi yoktur.
+
 ## 📋 Genel Bakış
 
 **AppSecHunter**, hızlı ve deterministik bir OWASP tarama motorunu; triyaj, hakemlik (adjudication), erişim-kontrol matrisi ve yerleşik bir güvenlik asistanı için tam bir **ajan-tabanlı AI katmanıyla** birleştiren bir Burp Suite eklentisidir. **Bulut** (OpenAI-uyumlu) veya **yerel** AI modelleriyle (Ollama / LM Studio / llama.cpp) çalışır — böylece trafiğiniz makinenizden çıkmayabilir.

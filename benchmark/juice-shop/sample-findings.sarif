@@ -1,0 +1,5 @@
+{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x"}},"results":[
+{"ruleId":"API1:2023","message":{"text":"IDOR — another user's basket"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"http://localhost:3000/rest/basket/2"}}}],"properties":{"severity":"High"}},
+{"ruleId":"Race-Condition","message":{"text":"Race condition — like counted 3 times"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"http://localhost:3000/rest/products/reviews"}}}],"properties":{"severity":"Medium"}},
+{"ruleId":"Missing-Header","message":{"text":"Something odd"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"http://localhost:3000/api/Quantitys"}}}],"properties":{"severity":"Critical"}}
+]}]}

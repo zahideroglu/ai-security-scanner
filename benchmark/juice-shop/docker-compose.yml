@@ -1,0 +1,9 @@
+# OWASP Juice Shop for the AppSec Hunter benchmark. Run it only on your own machine:
+#   docker compose -f benchmark/juice-shop/docker-compose.yml up -d
+# then browse http://localhost:3000 through Burp. Stop it with "down" when you are done.
+services:
+  juice-shop:
+    image: bkimminich/juice-shop:latest
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: "no"
