@@ -776,6 +776,12 @@ public class ScanManager {
         this.sessionKeeper = k;
     }
 
+    private volatile burp.engine.AgentApprover agentApprover;
+
+    /** Who the AI agent asks before a request that needs the tester's approval (set by the Burp UI). */
+    public void setAgentApprover(burp.engine.AgentApprover a) { this.agentApprover = a; }
+    public burp.engine.AgentApprover getAgentApprover() { return agentApprover; }
+
     public burp.session.SessionKeeper getSessionKeeper() {
         return sessionKeeper;
     }

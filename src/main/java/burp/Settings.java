@@ -72,6 +72,13 @@ public class Settings {
     private int agentTurnTimeoutSec;        // hard per-LLM-turn timeout
     private int agentSiteTimeBudgetMin;     // wall-clock ceiling per site scan (minutes); 0 = unlimited
 
+    // Agent control (Burp AI style): how far the agent goes without asking. See burp.engine.AgentControl.
+    private String agentControlMode;        // MANUAL | SMART | AUTONOMOUS
+    private String agentEffort;             // LOW | MEDIUM | HIGH (scales agentMaxSteps)
+    private String agentApprovalSendRequest; // MODE | ASK | AUTO | OFF
+    private String agentApprovalReplay;     // MODE | ASK | AUTO | OFF
+    private boolean agentLogToSiteMap;      // add the agent's requests to Burp's site map, with a comment
+
     // NEW: Ambient Security Copilot (passive triage + autonomous background hunter)
     private boolean ambientEnabled;                    // master switch for passive triage
     private boolean ambientHunterEnabled;              // autonomous background hunting on/off
@@ -232,6 +239,11 @@ public class Settings {
         settings.scanMarkerHeader = "X-AppSecHunter-Scan";
         settings.agentTurnTimeoutSec = 120;
         settings.agentSiteTimeBudgetMin = 0;
+        settings.agentControlMode = "SMART";
+        settings.agentEffort = "MEDIUM";
+        settings.agentApprovalSendRequest = "MODE";
+        settings.agentApprovalReplay = "MODE";
+        settings.agentLogToSiteMap = true;
         settings.ambientEnabled = true;       // default-on (settings checkbox removed)
         settings.ambientHunterEnabled = true; // default-on; autonomous hunter (kill switch lives in the Copilot panel)
         settings.ambientMinScore = 35;
@@ -337,6 +349,11 @@ public class Settings {
         json.put("scanMarkerEnabled", scanMarkerEnabled);
         json.put("scanMarkerHeader", scanMarkerHeader);
         json.put("agentTurnTimeoutSec", agentTurnTimeoutSec);
+        json.put("agentControlMode", agentControlMode);
+        json.put("agentEffort", agentEffort);
+        json.put("agentApprovalSendRequest", agentApprovalSendRequest);
+        json.put("agentApprovalReplay", agentApprovalReplay);
+        json.put("agentLogToSiteMap", agentLogToSiteMap);
         json.put("agentSiteTimeBudgetMin", agentSiteTimeBudgetMin);
         json.put("ambientEnabled", ambientEnabled);
         json.put("ambientHunterEnabled", ambientHunterEnabled);
@@ -472,6 +489,11 @@ public class Settings {
         settings.scanMarkerEnabled = json.optBoolean("scanMarkerEnabled", true);
         settings.scanMarkerHeader = json.optString("scanMarkerHeader", "X-AppSecHunter-Scan");
         settings.agentTurnTimeoutSec = json.optInt("agentTurnTimeoutSec", 120);
+        settings.agentControlMode = json.optString("agentControlMode", "SMART");
+        settings.agentEffort = json.optString("agentEffort", "MEDIUM");
+        settings.agentApprovalSendRequest = json.optString("agentApprovalSendRequest", "MODE");
+        settings.agentApprovalReplay = json.optString("agentApprovalReplay", "MODE");
+        settings.agentLogToSiteMap = json.optBoolean("agentLogToSiteMap", true);
         settings.agentSiteTimeBudgetMin = json.optInt("agentSiteTimeBudgetMin", 0);
         settings.ambientEnabled = json.optBoolean("ambientEnabled", true); // default-on (checkbox removed)
         settings.ambientHunterEnabled = json.optBoolean("ambientHunterEnabled", true); // default-on; declining the hunt-consent still persists false
@@ -688,6 +710,29 @@ public class Settings {
     public void setScanMarkerHeader(String v) { this.scanMarkerHeader = v; }
     public int getAgentTurnTimeoutSec() { return agentTurnTimeoutSec > 0 ? agentTurnTimeoutSec : 120; }
     public void setAgentTurnTimeoutSec(int v) { this.agentTurnTimeoutSec = v; }
+
+    public burp.engine.AgentControl.Mode getAgentControlMode() {
+        return burp.engine.AgentControl.parseMode(agentControlMode);
+    }
+    public void setAgentControlMode(burp.engine.AgentControl.Mode m) { this.agentControlMode = m == null ? null : m.name(); }
+    public burp.engine.AgentControl.Effort getAgentEffort() {
+        return burp.engine.AgentControl.parseEffort(agentEffort);
+    }
+    public void setAgentEffort(burp.engine.AgentControl.Effort e) { this.agentEffort = e == null ? null : e.name(); }
+    public burp.engine.AgentControl.ToolPolicy getAgentApprovalSendRequest() {
+        return burp.engine.AgentControl.parsePolicy(agentApprovalSendRequest);
+    }
+    public void setAgentApprovalSendRequest(burp.engine.AgentControl.ToolPolicy p) {
+        this.agentApprovalSendRequest = p == null ? null : p.name();
+    }
+    public burp.engine.AgentControl.ToolPolicy getAgentApprovalReplay() {
+        return burp.engine.AgentControl.parsePolicy(agentApprovalReplay);
+    }
+    public void setAgentApprovalReplay(burp.engine.AgentControl.ToolPolicy p) {
+        this.agentApprovalReplay = p == null ? null : p.name();
+    }
+    public boolean isAgentLogToSiteMap() { return agentLogToSiteMap; }
+    public void setAgentLogToSiteMap(boolean v) { this.agentLogToSiteMap = v; }
     public int getAgentSiteTimeBudgetMin() { return agentSiteTimeBudgetMin; }
     public void setAgentSiteTimeBudgetMin(int v) { this.agentSiteTimeBudgetMin = v; }
 

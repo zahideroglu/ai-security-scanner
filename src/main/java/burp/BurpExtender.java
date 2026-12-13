@@ -199,6 +199,8 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
 
         multiSessionTester = new MultiSessionTester(callbacks, helpers, aiClient, stdout, stderr);
         scanManager.setMultiSessionTester(multiSessionTester); // agentic pentester reuses saved identities
+        // Agent control: requests that need the tester's approval are shown in a dialog over the extension tab.
+        scanManager.setAgentApprover(new AgentApprovalDialog(() -> mainTabbedPane));
         // Faz 2: encrypted login-profile store + session freshness / auto-relogin keeper.
         credentialStore = new burp.session.CredentialStore(callbacks, stderr);
         sessionKeeper = new burp.session.SessionKeeper(callbacks, helpers, multiSessionTester, credentialStore, stdout, stderr);

@@ -174,4 +174,33 @@ class AgentRequestGuardTest {
         assertNull(AgentRequestGuard.urlOf("https", null, 443, "/x"));
         assertNull(AgentRequestGuard.urlOf("https", HOST, 443, null));
     }
+
+    // ------------------------------------------------------------------ read-only flag (agent control)
+
+    @Test
+    void plainGetIsReadOnly() {
+        Decision d = send(http("GET /api/orders/42 HTTP/1.1", "Host: " + HOST), false);
+        assertTrue(d.allowed);
+        assertTrue(d.readOnly);
+    }
+
+    @Test
+    void writeAllowedWithConsentIsNotReadOnly() {
+        Decision d = send(http("PATCH /api/orders/42 HTTP/1.1", "Host: " + HOST), true);
+        if (d.allowed) assertFalse(d.readOnly);
+    }
+
+    @Test
+    void getWithWriteOverrideIsNotReadOnly() {
+        Decision d = send(http("GET /api/orders/42 HTTP/1.1", "Host: " + HOST,
+                "X-HTTP-Method-Override: PATCH"), true);
+        assertFalse(d.allowed && d.readOnly, "an override that writes must never count as a read");
+    }
+
+    @Test
+    void refusalIsNeverReadOnly() {
+        Decision d = send(http("GET /x HTTP/1.1", "Host: other.test"), false);
+        assertFalse(d.allowed);
+        assertFalse(d.readOnly);
+    }
 }

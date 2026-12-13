@@ -54,17 +54,25 @@ public final class AgentRequestGuard {
         public final String method;
         /** Request target as it will be sent: origin-form path and query ("" when not parsed). */
         public final String target;
+        /**
+         * True when every method the server could act on (the request line and any override header or
+         * {@code _method} field) is a read: GET, HEAD or OPTIONS. Always false on a refusal.
+         */
+        public final boolean readOnly;
 
-        private Decision(boolean allowed, String reason, String method, String target) {
+        private Decision(boolean allowed, String reason, String method, String target, boolean readOnly) {
             this.allowed = allowed;
             this.reason = reason;
             this.method = method;
             this.target = target;
+            this.readOnly = readOnly;
         }
 
-        static Decision allow(String method, String target) { return new Decision(true, "", method, target); }
+        static Decision allow(String method, String target, boolean readOnly) {
+            return new Decision(true, "", method, target, readOnly);
+        }
         static Decision deny(String reason, String method, String target) {
-            return new Decision(false, reason, method, target);
+            return new Decision(false, reason, method, target, false);
         }
     }
 
@@ -122,7 +130,11 @@ public final class AgentRequestGuard {
                                           : "salt-okunur modda gönderilmez"), req.method, target);
             }
         }
-        return Decision.allow(req.method, target);
+        boolean readOnly = true;
+        for (String m : effective) {
+            if (!(m.equals("GET") || m.equals("HEAD") || m.equals("OPTIONS"))) { readOnly = false; break; }
+        }
+        return Decision.allow(req.method, target, readOnly);
     }
 
     /**
