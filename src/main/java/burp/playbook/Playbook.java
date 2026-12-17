@@ -17,9 +17,25 @@ public class Playbook {
     public final String severityHint;    // default severity the agent should lean toward
     public final boolean requiresSessions; // router skips this unless >=1 identity is saved
     public final String markdown;        // body (after front-matter) = the agent's strategy doc
+    /**
+     * When the skill is worth running, from the front-matter {@code when:} line: request signals such as
+     * {@code jwt, id, body, econ, write, url-param, graphql, multipart, oauth} or {@code any}. Empty means
+     * "not declared": bundled skills then use their built-in rule, a user skill runs on every endpoint.
+     * Lower-case, in the order written.
+     */
+    public final java.util.Set<String> when;
 
     public Playbook(String id, String title, String vulnClass, String focusKey,
                     String severityHint, boolean requiresSessions, String markdown) {
+        this(id, title, vulnClass, focusKey, severityHint, requiresSessions, markdown,
+                java.util.Collections.<String>emptySet());
+    }
+
+    public Playbook(String id, String title, String vulnClass, String focusKey,
+                    String severityHint, boolean requiresSessions, String markdown,
+                    java.util.Set<String> when) {
+        this.when = when == null ? java.util.Collections.<String>emptySet()
+                : java.util.Collections.unmodifiableSet(new java.util.LinkedHashSet<String>(when));
         this.id = id;
         this.title = title;
         this.vulnClass = vulnClass;
@@ -42,6 +58,7 @@ public class Playbook {
         String focusKey = "";
         String severityHint = "Medium";
         boolean requiresSessions = false;
+        java.util.Set<String> when = new java.util.LinkedHashSet<String>();
         String body = raw == null ? "" : raw;
 
         try {
@@ -69,6 +86,12 @@ public class Playbook {
                             case "focuskey": focusKey = val; break;
                             case "severityhint": if (!val.isEmpty()) severityHint = val; break;
                             case "requiressessions": requiresSessions = val.equalsIgnoreCase("true"); break;
+                            case "when":
+                                for (String w : val.split("[,\\s]+")) {
+                                    String t = w.trim().toLowerCase(java.util.Locale.ROOT);
+                                    if (!t.isEmpty()) when.add(t);
+                                }
+                                break;
                             default: break;
                         }
                     }
@@ -84,7 +107,7 @@ public class Playbook {
         } catch (Exception ignore) {
             // keep defaults + raw body
         }
-        return new Playbook(id, title, vulnClass, focusKey, severityHint, requiresSessions, body);
+        return new Playbook(id, title, vulnClass, focusKey, severityHint, requiresSessions, body, when);
     }
 
     private static String humanize(String stem) {
