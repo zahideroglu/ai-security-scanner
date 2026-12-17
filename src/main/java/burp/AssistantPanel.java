@@ -47,6 +47,14 @@ public class AssistantPanel extends JPanel {
 
     private final List<AiApiClient.Message> history = new ArrayList<AiApiClient.Message>();
 
+    // A language switch rebuilds this panel. The new panel takes over the conversation (adoptFrom), and a
+    // reply still in flight on the old panel is delivered to the new one through this link.
+    private volatile AssistantPanel successor;
+    // An AI task clicked while the Copilot is still answering waits here (latest click wins) and starts
+    // as soon as the current answer is in.
+    private String pendingTaskTitle;
+    private burp.llm.ExplorePrompts.Prompt pendingTaskPrompt;
+
     // Opportunities table
     private JTable oppTable;
     private DefaultTableModel oppModel;
@@ -567,7 +575,7 @@ public class AssistantPanel extends JPanel {
                 org.json.JSONObject resp = aiClient.chatCompletion(apiMessages);
                 reply = resp.getJSONArray("choices").getJSONObject(0)
                         .getJSONObject("message").getString("content");
-                history.add(new AiApiClient.Message("assistant", reply));
+                live().history.add(new AiApiClient.Message("assistant", reply));
             } catch (Exception e) {
                 ok = false;
                 stderr.println("[Copilot] error: " + e.getMessage());
@@ -580,6 +588,93 @@ public class AssistantPanel extends JPanel {
                 setBusy(false);
             });
         }, "copilot-chat").start();
+    }
+
+    /**
+     * Start a new on-demand AI task in the chat (Explain selection / Explore request / Explore issue).
+     * The conversation restarts with the task's own system prompt, so the user can ask follow-up
+     * questions about the same request or issue with the normal input box. Read-only: nothing is sent
+     * to the target. Safe to call from any thread.
+     */
+    public void startTask(final String title, final burp.llm.ExplorePrompts.Prompt prompt) {
+        if (prompt == null) return;
+        SwingUtilities.invokeLater(() -> {
+            if (successor != null) { successor.startTask(title, prompt); return; }
+            if (input != null && !input.isEnabled()) {
+                pendingTaskTitle = title;
+                pendingTaskPrompt = prompt;
+                notifyCopilot(I18n.t("copilot.task.queued"));
+                return;
+            }
+            history.clear();
+            history.add(new AiApiClient.Message("system", SYSTEM_PROMPT + "\n\n" + prompt.system));
+            history.add(new AiApiClient.Message("user", prompt.user));
+            appendStyled(I18n.t("copilot.role.you"), roleYouColor(), "▶ " + title);
+            setBusy(true);
+            final java.util.List<AiApiClient.Message> apiMessages = new ArrayList<AiApiClient.Message>(history);
+            final int maxTokens = Math.max(2000, settingsManager.getSettings().getEngineMaxTokens());
+            new Thread(() -> {
+                String reply;
+                boolean ok = true;
+                try {
+                    org.json.JSONObject resp = aiClient.chatCompletion(apiMessages, 0.3, maxTokens);
+                    reply = resp.getJSONArray("choices").getJSONObject(0)
+                            .getJSONObject("message").getString("content");
+                } catch (Exception e) {
+                    ok = false;
+                    stderr.println("[Copilot] task error: " + e.getMessage());
+                    reply = I18n.t("copilot.error.noReply", e.getMessage());
+                }
+                final String finalReply = reply;
+                final boolean finalOk = ok;
+                SwingUtilities.invokeLater(() -> {
+                    if (finalOk) live().history.add(new AiApiClient.Message("assistant", finalReply));
+                    appendStyled(I18n.t("copilot.role.copilot"), finalOk ? roleCopilotColor() : roleErrColor(), finalReply);
+                    setBusy(false); // clears the status line, so the follow-up hint goes after it
+                    if (finalOk && live().pendingTaskPrompt == null) live().status.setText(I18n.t("copilot.task.followup"));
+                });
+            }, "copilot-task").start();
+        });
+    }
+
+    /** The panel currently on screen: this one, or the one that replaced it after a language switch. */
+    private AssistantPanel live() {
+        AssistantPanel p = this;
+        while (p.successor != null) p = p.successor;
+        return p;
+    }
+
+    /**
+     * Take over the conversation of the panel this one replaces (language switch): chat text, the
+     * model conversation used for follow-up questions, a queued task, and a reply still in flight.
+     * Call on the EDT right after construction.
+     */
+    public void adoptFrom(AssistantPanel other) {
+        if (other == null || other == this) return;
+        history.clear();
+        history.addAll(other.history);
+        if (other.doc != null && chat != null) {
+            chat.setStyledDocument(other.doc);
+            doc = other.doc;
+            chat.setCaretPosition(doc.getLength());
+        }
+        pendingTaskTitle = other.pendingTaskTitle;
+        pendingTaskPrompt = other.pendingTaskPrompt;
+        other.pendingTaskTitle = null;
+        other.pendingTaskPrompt = null;
+        boolean busy = other.input != null && !other.input.isEnabled();
+        other.successor = this;
+        if (busy) setBusy(true);
+    }
+
+    /** Start the task that was clicked while the Copilot was busy, if any. */
+    private void runPendingTask() {
+        if (pendingTaskPrompt == null) return;
+        final String title = pendingTaskTitle;
+        final burp.llm.ExplorePrompts.Prompt prompt = pendingTaskPrompt;
+        pendingTaskTitle = null;
+        pendingTaskPrompt = null;
+        startTask(title, prompt);
     }
 
     /** Build a fresh per-message context block from the selected endpoint + target model + RAG. */
@@ -615,11 +710,15 @@ public class AssistantPanel extends JPanel {
     }
 
     private void setBusy(boolean busy) {
+        if (successor != null) { successor.setBusy(busy); return; }
         input.setEnabled(!busy);
         sendButton.setEnabled(!busy);
         status.setText(busy ? I18n.t("copilot.status.typing") : " ");
         refreshExplainBtn();
         if (!busy) input.requestFocusInWindow();
+        // Start a task that was clicked while busy. Deferred so the caller can finish updating the
+        // chat for the answer that just came in before the next task begins.
+        if (!busy && pendingTaskPrompt != null) SwingUtilities.invokeLater(this::runPendingTask);
     }
 
     /** Enable "IDOR'u açıkla" only when idle AND at least one IDOR (confirmed or suspected) is known. */
@@ -648,6 +747,7 @@ public class AssistantPanel extends JPanel {
     private static Color confirmedRowBg()   { return ColorScheme.isDarkMode() ? new Color(0x4A2424) : new Color(0xFAD4D4); }
 
     private void appendStyled(String role, Color roleColor, String message) {
+        if (successor != null) { successor.appendStyled(role, roleColor, message); return; }
         try {
             SimpleAttributeSet roleAttr = new SimpleAttributeSet();
             StyleConstants.setBold(roleAttr, true);

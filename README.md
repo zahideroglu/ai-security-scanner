@@ -332,8 +332,12 @@ AppSecHunter ▸
 ├─ Hepsini Tara — Tam Otomatik     ← recommended; fires the campaign in background (one confirm)
 ├─ Tara — Sadece bu istek (hızlı)  ← AI playbook (+ deterministic scan if the heuristic layer is on)
 ├─ Add Session (rol ekle — opsiyonel) ← add a role for matrix accuracy
-└─ Login isteği olarak kaydet      ← store this request as a login for session renewal
+├─ Login isteği olarak kaydet      ← store this request as a login for session renewal
+├─ Seçimi açıkla (AI)              ← only with text selected; what it is and whether it matters
+└─ Bu isteği keşfet (AI)           ← attack surface + ranked test ideas to try in Repeater
 ```
+
+The two AI items also appear on a **response** (right-click in the response view), and **Bu bulguyu incele (AI)** appears on a Burp Scanner issue. These three are read-only, like Burp AI's Explainer / Explore: they send nothing to the target. The answer opens in the **Copilot** tab, where you can ask follow-up questions about the same item. Credentials in the surrounding request and response are redacted before the prompt is built; the text you selected is kept, and a selected JWT is decoded locally so the model can read its claims.
 
 ---
 
@@ -480,6 +484,9 @@ src/main/resources/
 **Changed**
 - Enterprise gateway: the token URL, model and payload envelope are no longer hardcoded. The envelope is only used when `gatewayEndpointCode` is set.
 - The model list refresh in Settings no longer changes the live client before Save.
+
+**Added (Burp AI style entry points)**
+- **Explain selection**, **Explore this request** and **Explore this issue** in the right-click menu (request, response and Scanner issue). Read-only; the answer opens in the Copilot tab with follow-up questions (`burp.llm.ExplorePrompts`, `AssistantPanel.startTask`).
 
 ---
 

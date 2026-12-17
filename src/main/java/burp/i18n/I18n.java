@@ -105,6 +105,33 @@ public final class I18n {
                         + "auto-discovers roles from history; adding one manually improves accuracy.");
         put("menu.loginprofile", "🔐 Login isteği olarak kaydet (oto re-login)",
                                  "🔐 Save as login request (auto re-login)");
+        put("menu.ai.explain", "🤖 Seçimi açıkla (AI)", "🤖 Explain selection (AI)");
+        put("menu.ai.explain.tip",
+                "Seçtiğin metnin ne olduğunu ve güvenlik açısından önemini açıklar. Hedefe istek göndermez.",
+                "Explains what the selected text is and whether it matters for security. Sends nothing to the target.");
+        put("menu.ai.explain.title", "Seçimi açıkla: {0}", "Explain selection: {0}");
+        put("menu.ai.explore", "🤖 Bu isteği keşfet (AI)", "🤖 Explore this request (AI)");
+        put("menu.ai.explore.tip",
+                "Uç noktanın ne yaptığını, saldırı yüzeyini ve Repeater'da denenecek test fikirlerini çıkarır. "
+                        + "Hedefe istek göndermez.",
+                "Describes the endpoint, its attack surface and test ideas to try in Repeater. "
+                        + "Sends nothing to the target.");
+        put("menu.ai.explore.title", "İsteği keşfet: {0}", "Explore request: {0}");
+        put("menu.ai.exploreIssue", "🤖 Bu bulguyu incele (AI)", "🤖 Explore this issue (AI)");
+        put("menu.ai.exploreIssue.tip",
+                "Scanner bulgusunun gerçek olup olmadığını, nasıl doğrulanacağını ve düzeltmesini açıklar. "
+                        + "Hedefe istek göndermez.",
+                "Assesses whether the scanner issue is real, how to confirm it and how to fix it. "
+                        + "Sends nothing to the target.");
+        put("menu.ai.exploreIssue.title", "Bulguyu incele: {0}", "Explore issue: {0}");
+        put("menu.ai.notConfigured",
+                "Bu özellik için bir yapay zekâ sağlayıcısı gerekli. Ayarlar → API'den yerel model, API anahtarı "
+                        + "veya gateway seç.",
+                "This needs an AI provider. Pick a local model, an API key or a gateway in Settings → API.");
+        put("copilot.task.queued", "Copilot şu an yanıt veriyor; bu görev sıraya alındı, bitince başlayacak.",
+                "The Copilot is still answering; this task is queued and starts when it is done.");
+        put("copilot.task.followup", "Aynı konuda takip sorusu sorabilirsin.",
+                "You can ask a follow-up question about the same item.");
         put("menu.loginprofile.tip",
                 "Bu login isteğini ŞİFRELİ saklar; tarama sırasında oturum düşerse araç bu isteği tekrarlayıp "
                         + "kendini yeniden login eder. Şifreleme anahtarı OS keychain'de tutulur.",
