@@ -97,6 +97,7 @@ export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Hom
    - **Tara — Sadece bu istek (hızlı)** — seçili istek için hızlı deterministik tarama + AI playbook.
    - **Add Session (rol ekle — opsiyonel)** · **Login isteği olarak kaydet**.
    - **Seçimi açıkla (AI)** · **Bu isteği keşfet (AI)** — Burp AI'daki Explainer/Explore gibi, hedefe istek göndermez. Yanıtta sağ tıkla da çalışır; Scanner bulgusunda **Bu bulguyu incele (AI)** çıkar. Cevap **Copilot** sekmesinde açılır, aynı konuda takip sorusu sorabilirsin. Çevredeki istek/yanıttaki kimlik bilgileri gizlenir; seçtiğin JWT yerelde çözülür.
+   - **AI ajan kontrolü** (Ayarlar): **Manuel** her isteği sorar, **Akıllı** *(varsayılan)* okumaları gönderir ve durumu değiştirebilecek her isteği sorar, **Otonom** izin verilen her isteği gönderir. Araç başına onay (modu izle, her zaman sor, sormadan gönder, kapalı) ve efor seviyesi (adım bütçesinin yarısı, kendisi, iki katı) seçilebilir. Onay penceresinde ham isteği görüp **Gönder**, **Bu çalışmada hepsini gönder**, **Reddet** veya **Çalışmayı durdur** dersin. Başlattığın ajan çalışmalarının istekleri yorum ve mavi vurguyla Site map'e eklenir. Arka plan avcısı soru sormaz; onay gerektiren isteği göndermez.
 4. İlerlemeyi **Detection**'da izle; bulgular **Findings** ve Burp **Issues**'ta; rol × endpoint ızgarası **Yetki Matrisi**'nde; Fırsatlar/asistan **Copilot**'ta.
 
 ---

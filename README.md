@@ -339,6 +339,22 @@ AppSecHunter ▸
 
 The two AI items also appear on a **response** (right-click in the response view), and **Bu bulguyu incele (AI)** appears on a Burp Scanner issue. These three are read-only, like Burp AI's Explainer / Explore: they send nothing to the target. The answer opens in the **Copilot** tab, where you can ask follow-up questions about the same item. Credentials in the surrounding request and response are redacted before the prompt is built; the text you selected is kept, and a selected JWT is decoded locally so the model can read its claims.
 
+### AI agent control (Burp AI style)
+
+**Settings → AI agent control** decides how far the agent goes without asking. The scope check and the request guard (no other virtual host, no method override, read-only unless the test-environment consent is given) apply in every mode; the mode only decides what happens to a request they allow.
+
+| Mode | What it does |
+|---|---|
+| **Manual** | Every request the agent wants to send is shown to you first. |
+| **Smart** *(default)* | Reads (GET, HEAD, OPTIONS with no method override) go out at once; anything that can change state is shown to you first. |
+| **Autonomous** | Every request the guard and the scope allow goes out at once. |
+
+- **Per-tool approval**: the send-request and replay-as-session tools can each follow the mode, always ask, send without asking, or be switched off.
+- **Effort**: low, medium or high scales the agent's step budget (half, the same, or twice the max-steps setting).
+- **The approval dialog** shows the method, target, host, tool, why the agent wants it and the raw request, with **Send**, **Send all in this run**, **Deny** and **Stop the run**. Prompts from parallel agents come one at a time.
+- **Visible in Burp**: requests from an agent run you started are added to the site map with an `AppSec Hunter agent: …` comment and a cyan highlight, so you can send them to Repeater. Turn it off with the site-map checkbox.
+- The background hunter never asks: nobody is watching it, so a request that would need approval is not sent. In Manual mode it therefore sends nothing; in Smart and Autonomous it stays read-only, as before.
+
 ---
 
 ## 🖥️ Tabs
@@ -487,6 +503,14 @@ src/main/resources/
 
 **Added (Burp AI style entry points)**
 - **Explain selection**, **Explore this request** and **Explore this issue** in the right-click menu (request, response and Scanner issue). Read-only; the answer opens in the Copilot tab with follow-up questions (`burp.llm.ExplorePrompts`, `AssistantPanel.startTask`).
+
+**Added (AI agent control)**
+- **Control modes** Manual, Smart (default) and Autonomous, with **per-tool approval** for send-request and replay-as-session and an **effort level** that scales the step budget (`burp.engine.AgentControl`).
+- **Approval dialog** with Send, Send all in this run, Deny and Stop the run (`AgentApprovalDialog`). The guard's decision now says whether a request is read-only (`AgentRequestGuard.Decision.readOnly`), counting method overrides.
+- **Agent requests in the site map**, with a comment and highlight, for runs you start.
+
+**Changed (AI agent control)**
+- With the default Smart mode, an agent run you start asks before a request that can change state; before, it sent it without asking. Choose Autonomous for the old behaviour.
 
 ---
 

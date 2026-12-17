@@ -108,6 +108,12 @@ public class SettingsPanel extends JPanel {
     private JTextField agentTokenBudgetField;
     private JComboBox<Integer> agentTimeBudgetCombo;
     private JComboBox<String> agentRouterModeCombo;
+    // Agent control (Burp AI style): mode, effort, per-tool approval, site-map logging.
+    private JComboBox<String> agentModeCombo;
+    private JComboBox<String> agentEffortCombo;
+    private JComboBox<String> agentSendPolicyCombo;
+    private JComboBox<String> agentReplayPolicyCombo;
+    private JCheckBox agentSiteMapCheckBox;
     private Runnable ambientApplyHook;
     private Runnable languageApplyHook;
     private JComboBox<String> languageComboBox;
@@ -972,6 +978,38 @@ public class SettingsPanel extends JPanel {
         agentRouterModeCombo.setMaximumSize(new Dimension(Integer.MAX_VALUE, 30));
         panel.add(createLabeledField(I18n.t("settings.ambient.routermode"), agentRouterModeCombo, I18n.t("settings.ambient.routermode.tip")));
 
+        // ── AI agent control: how far the agent goes without asking ──
+        panel.add(Box.createVerticalStrut(12));
+        JLabel ctlLabel = I18nUI.text(new JLabel(), "settings.agentctl.title");
+        ctlLabel.setFont(new Font("Segoe UI", Font.BOLD, 12));
+        ctlLabel.setForeground(ColorScheme.TEXT_PRIMARY);
+        ctlLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        panel.add(ctlLabel);
+        panel.add(Box.createVerticalStrut(4));
+        agentModeCombo = new JComboBox<>(new String[]{
+                I18n.t("settings.agentctl.mode.manual"), I18n.t("settings.agentctl.mode.smart"),
+                I18n.t("settings.agentctl.mode.autonomous")});
+        agentModeCombo.setMaximumSize(new Dimension(Integer.MAX_VALUE, 30));
+        panel.add(createLabeledField(I18n.t("settings.agentctl.mode"), agentModeCombo, I18n.t("settings.agentctl.mode.tip")));
+        panel.add(Box.createVerticalStrut(6));
+        agentEffortCombo = new JComboBox<>(new String[]{
+                I18n.t("settings.agentctl.effort.low"), I18n.t("settings.agentctl.effort.medium"),
+                I18n.t("settings.agentctl.effort.high")});
+        agentEffortCombo.setMaximumSize(new Dimension(Integer.MAX_VALUE, 30));
+        panel.add(createLabeledField(I18n.t("settings.agentctl.effort"), agentEffortCombo, I18n.t("settings.agentctl.effort.tip")));
+        panel.add(Box.createVerticalStrut(6));
+        agentSendPolicyCombo = new JComboBox<>(policyLabels());
+        agentSendPolicyCombo.setMaximumSize(new Dimension(Integer.MAX_VALUE, 30));
+        panel.add(createLabeledField(I18n.t("settings.agentctl.send"), agentSendPolicyCombo, I18n.t("settings.agentctl.policy.tip")));
+        panel.add(Box.createVerticalStrut(6));
+        agentReplayPolicyCombo = new JComboBox<>(policyLabels());
+        agentReplayPolicyCombo.setMaximumSize(new Dimension(Integer.MAX_VALUE, 30));
+        panel.add(createLabeledField(I18n.t("settings.agentctl.replay"), agentReplayPolicyCombo, I18n.t("settings.agentctl.policy.tip")));
+        panel.add(Box.createVerticalStrut(6));
+        agentSiteMapCheckBox = createCheckBox(I18n.t("settings.agentctl.sitemap"));
+        agentSiteMapCheckBox.setToolTipText(tip(I18n.t("settings.agentctl.sitemap.tip")));
+        panel.add(agentSiteMapCheckBox);
+
         panel.add(Box.createVerticalStrut(6));
         heuristicScanCheckBox = createCheckBox(I18n.t("settings.scan.heuristic"));
         heuristicScanCheckBox.setToolTipText(tip(I18n.t("settings.scan.heuristic.tip")));
@@ -1046,6 +1084,13 @@ public class SettingsPanel extends JPanel {
         return panel;
     }
     
+    /** Labels for {@link burp.engine.AgentControl.ToolPolicy}, in enum order. */
+    private static String[] policyLabels() {
+        return new String[]{
+                I18n.t("settings.agentctl.policy.mode"), I18n.t("settings.agentctl.policy.ask"),
+                I18n.t("settings.agentctl.policy.auto"), I18n.t("settings.agentctl.policy.off")};
+    }
+
     private JPanel createLabeledField(String label, JComponent component) {
         JPanel panel = new JPanel(new BorderLayout(10, 0));
         panel.setBackground(ColorScheme.BG_CARD);
@@ -1287,6 +1332,11 @@ public class SettingsPanel extends JPanel {
             agentTokenBudgetField.setText(String.valueOf(currentSettings.getAgentSiteTokenBudget()));
             agentTimeBudgetCombo.setSelectedItem(currentSettings.getAgentSiteTimeBudgetMin());
             agentRouterModeCombo.setSelectedItem(currentSettings.getAgentRouterMode());
+            agentModeCombo.setSelectedIndex(currentSettings.getAgentControlMode().ordinal());
+            agentEffortCombo.setSelectedIndex(currentSettings.getAgentEffort().ordinal());
+            agentSendPolicyCombo.setSelectedIndex(currentSettings.getAgentApprovalSendRequest().ordinal());
+            agentReplayPolicyCombo.setSelectedIndex(currentSettings.getAgentApprovalReplay().ordinal());
+            agentSiteMapCheckBox.setSelected(currentSettings.isAgentLogToSiteMap());
 
             stdout.println("[Settings] Loaded successfully");
         } catch (Exception e) {
@@ -1373,6 +1423,15 @@ public class SettingsPanel extends JPanel {
             }
             currentSettings.setAgentSiteTimeBudgetMin((Integer) agentTimeBudgetCombo.getSelectedItem());
             currentSettings.setAgentRouterMode((String) agentRouterModeCombo.getSelectedItem());
+            currentSettings.setAgentControlMode(
+                    burp.engine.AgentControl.Mode.values()[Math.max(0, agentModeCombo.getSelectedIndex())]);
+            currentSettings.setAgentEffort(
+                    burp.engine.AgentControl.Effort.values()[Math.max(0, agentEffortCombo.getSelectedIndex())]);
+            currentSettings.setAgentApprovalSendRequest(
+                    burp.engine.AgentControl.ToolPolicy.values()[Math.max(0, agentSendPolicyCombo.getSelectedIndex())]);
+            currentSettings.setAgentApprovalReplay(
+                    burp.engine.AgentControl.ToolPolicy.values()[Math.max(0, agentReplayPolicyCombo.getSelectedIndex())]);
+            currentSettings.setAgentLogToSiteMap(agentSiteMapCheckBox.isSelected());
 
             // Save to file
             settingsManager.saveSettings(currentSettings);

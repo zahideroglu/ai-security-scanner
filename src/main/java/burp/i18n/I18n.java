@@ -343,6 +343,54 @@ public final class I18n {
         put("settings.ambient.tokenbudget", "Token bütçesi (0 = sınırsız):", "Token budget (0 = unlimited):");
         put("settings.ambient.timebudget", "Süre bütçesi dk (0 = sınırsız):", "Time budget min (0 = unlimited):");
         put("settings.ambient.routermode", "Playbook yönlendirici modu:", "Playbook router mode:");
+
+        // Agent control (Burp AI style)
+        put("settings.agentctl.title", "AI ajan kontrolü", "AI agent control");
+        put("settings.agentctl.mode", "Kontrol modu:", "Control mode:");
+        put("settings.agentctl.mode.manual", "Manuel: her isteği sor", "Manual: ask before every request");
+        put("settings.agentctl.mode.smart", "Akıllı: okumalar otomatik, değişiklik yapanları sor",
+                "Smart: reads go out, ask before anything that can change state");
+        put("settings.agentctl.mode.autonomous", "Otonom: izin verilen her isteği gönder",
+                "Autonomous: send every allowed request");
+        put("settings.agentctl.mode.tip",
+                "Ajanın sormadan ne kadar ileri gideceği. Kapsam ve güvenlik kontrolleri her modda geçerli; "
+                        + "arka plan avcısı hiçbir zaman soru sormaz, onay gerektiren isteği göndermez.",
+                "How far the agent goes without asking. Scope and safety checks apply in every mode; the "
+                        + "background hunter never asks and does not send a request that needs approval.");
+        put("settings.agentctl.effort", "Efor seviyesi:", "Effort level:");
+        put("settings.agentctl.effort.low", "Düşük (adım bütçesinin yarısı)", "Low (half the step budget)");
+        put("settings.agentctl.effort.medium", "Orta (adım bütçesi)", "Medium (the step budget)");
+        put("settings.agentctl.effort.high", "Yüksek (adım bütçesinin iki katı)", "High (twice the step budget)");
+        put("settings.agentctl.effort.tip",
+                "Ajanın bir uç noktada kaç adım atacağını ölçekler. Yüksek efor daha çok model çağrısı ve istek demek.",
+                "Scales how many steps the agent takes on one endpoint. High effort means more model calls "
+                        + "and more requests.");
+        put("settings.agentctl.send", "İstek gönderme aracı:", "Send-request tool:");
+        put("settings.agentctl.replay", "Başka oturumla tekrar aracı:", "Replay-as-session tool:");
+        put("settings.agentctl.policy.mode", "Modu izle", "Follow the mode");
+        put("settings.agentctl.policy.ask", "Her zaman sor", "Always ask");
+        put("settings.agentctl.policy.auto", "Sormadan gönder", "Send without asking");
+        put("settings.agentctl.policy.off", "Kapalı", "Off");
+        put("settings.agentctl.policy.tip",
+                "Bu araç için kontrol modunu geçersiz kılar. Kapsam ve güvenlik kontrolleri yine uygulanır.",
+                "Overrides the control mode for this tool. Scope and safety checks still apply.");
+        put("settings.agentctl.sitemap", "Ajanın isteklerini Site map'e yorumla ekle",
+                "Add the agent's requests to the site map with a comment");
+        put("settings.agentctl.sitemap.tip",
+                "Senin başlattığın ajan çalışmalarındaki her istek, 'AppSec Hunter agent' yorumu ve mavi "
+                        + "vurguyla Burp Site map'ine eklenir; Repeater'a gönderip tekrar edebilirsin.",
+                "Every request from an agent run you started is added to Burp's site map with an "
+                        + "'AppSec Hunter agent' comment and a cyan highlight, ready to send to Repeater.");
+        put("agent.approve.title", "AI ajanı bir istek göndermek istiyor", "The AI agent wants to send a request");
+        put("agent.approve.host", "Host:", "Host:");
+        put("agent.approve.tool", "Araç:", "Tool:");
+        put("agent.approve.why", "Neden:", "Why:");
+        put("agent.approve.kind.read", "salt-okunur", "read-only");
+        put("agent.approve.kind.write", "durumu değiştirebilir", "can change state");
+        put("agent.approve.once", "Gönder", "Send");
+        put("agent.approve.all", "Bu çalışmada hepsini gönder", "Send all in this run");
+        put("agent.approve.deny", "Reddet", "Deny");
+        put("agent.approve.stop", "Çalışmayı durdur", "Stop the run");
         put("settings.scan.heuristic", "Deterministik (heuristik) modül taraması — varsayılan KAPALI, sadece AI", "Deterministic (heuristic) module scan — default OFF, AI-only");
         // --- Ayar açıklamaları (fare-üstü tooltip'ler) ---
         put("settings.engine.fastmodel.enabled.tip",
