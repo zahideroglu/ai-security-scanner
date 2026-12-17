@@ -3,6 +3,7 @@ package burp;
 import burp.i18n.Glyphs;
 import burp.i18n.I18n;
 import burp.i18n.I18nUI;
+import burp.llm.ProviderPreset;
 import javax.swing.*;
 import javax.swing.border.*;
 import java.awt.*;
@@ -29,7 +30,9 @@ public class SettingsPanel extends JPanel {
     
     // API Configuration
     private JComboBox<String> apiProviderComboBox;
-    private JComboBox<String> hostedPresetComboBox;   // base-URL presets for the Hosted API provider
+    private JComboBox<ProviderPreset> hostedPresetComboBox;   // provider presets (wire format, auth, base URL)
+    private JCheckBox redactSecretsCheckBox;                  // mask secrets before cloud calls
+    private boolean suppressPresetApply = false;              // true while loadSettings() sets the combo
     private JTextField apiEndpointField;
     private JTextField apiKeyField;
     private JComboBox<String> modelComboBox;
@@ -42,10 +45,12 @@ public class SettingsPanel extends JPanel {
     private JTextField gatewayClientIdField;
     private JPasswordField gatewayClientSecretField;
     private JTextField gatewayRequestedSubjectField;
+    private JTextField gatewayApiUrlField;
+    private JTextField gatewayTokenUrlField;
     private JPanel gatewayPanel;
 
     // Local AI Model Configuration (Ollama / LM Studio / llama.cpp)
-    private JComboBox<String> localPresetComboBox;
+    private JComboBox<ProviderPreset> localPresetComboBox;
     private JTextField localApiUrlField;
     private JComboBox<String> localModelComboBox;
     private JTextField localApiKeyField;
@@ -267,9 +272,9 @@ public class SettingsPanel extends JPanel {
         hostedPanel.setBackground(ColorScheme.BG_CARD);
         hostedPanel.setName("hostedPanel");
 
-        // Provider preset — fills the base URL for a well-known provider (key still required)
-        String[] hostedPresets = {"Custom", "OpenAI", "OpenRouter", "Groq", "Together", "DeepSeek"};
-        hostedPresetComboBox = new JComboBox<>(hostedPresets);
+        // Provider preset — fills the base URL and picks the wire format + auth header
+        // (OpenAI-compatible Bearer, Anthropic x-api-key, Azure api-key).
+        hostedPresetComboBox = new JComboBox<>(ProviderPreset.hostedPresets().toArray(new ProviderPreset[0]));
         hostedPresetComboBox.setMaximumSize(new Dimension(Integer.MAX_VALUE, 30));
         I18nUI.tip(hostedPresetComboBox, "settings.api.preset.tip");
         hostedPresetComboBox.addActionListener(e -> applyHostedPreset());
@@ -290,6 +295,16 @@ public class SettingsPanel extends JPanel {
         hostedPanel.add(endpointPanel);
         hostedPanel.add(Box.createVerticalStrut(10));
         hostedPanel.add(keyPanel);
+
+        // Mask tokens, cookies and personal data before prompts leave for a cloud provider.
+        redactSecretsCheckBox = I18nUI.text(new JCheckBox(), "settings.api.redact");
+        redactSecretsCheckBox.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        redactSecretsCheckBox.setBackground(ColorScheme.BG_CARD);
+        redactSecretsCheckBox.setAlignmentX(Component.LEFT_ALIGNMENT);
+        redactSecretsCheckBox.setSelected(true);
+        I18nUI.tip(redactSecretsCheckBox, "settings.api.redact.tip");
+        hostedPanel.add(Box.createVerticalStrut(8));
+        hostedPanel.add(redactSecretsCheckBox);
         
         // Gateway API Panel
         gatewayPanel = createGatewayPanel();
@@ -305,11 +320,12 @@ public class SettingsPanel extends JPanel {
         String[] models = {
             "gpt-4o-mini",                          // OpenAI — cheap, fast default
             "gpt-4o",                               // OpenAI
+            "claude-sonnet-5-5",                    // Anthropic (native preset)
+            "claude-haiku-5-5",                     // Anthropic (native preset)
+            "gemini-2.5-flash",                     // Google Gemini
             "openai/gpt-4o-mini",                   // OpenRouter id form
-            "anthropic/claude-3.5-sonnet",          // OpenRouter
-            "google/gemini-2.0-flash",              // OpenRouter
+            "anthropic/claude-sonnet-5-5",          // OpenRouter
             "deepseek/deepseek-chat",               // DeepSeek / OpenRouter
-            "meta-llama/llama-3.1-70b-instruct",    // OpenRouter
             "qwen/qwen-2.5-72b-instruct"            // OpenRouter
         };
         modelComboBox = new JComboBox<>(models);
@@ -379,6 +395,12 @@ public class SettingsPanel extends JPanel {
             ColorScheme.TEXT_DARK
         ));
 
+        // Gateway chat endpoint + OAuth token endpoint (token-exchange grant)
+        JPanel gwUrlPanel = createLabeledField(I18n.t("settings.gateway.url"), gatewayApiUrlField = new JTextField(30));
+        I18nUI.tip(gatewayApiUrlField, "settings.gateway.url.tip");
+        JPanel gwTokenPanel = createLabeledField(I18n.t("settings.gateway.tokenurl"), gatewayTokenUrlField = new JTextField(30));
+        I18nUI.tip(gatewayTokenUrlField, "settings.gateway.tokenurl.tip");
+
         // Username
         JPanel usernamePanel = createLabeledField(I18n.t("settings.gateway.username"), gatewayUsernameField = new JTextField(30));
         I18nUI.tip(gatewayUsernameField, "settings.gateway.username.tip");
@@ -399,6 +421,10 @@ public class SettingsPanel extends JPanel {
         JPanel requestedSubjectPanel = createLabeledField(I18n.t("settings.gateway.subject"), gatewayRequestedSubjectField = new JTextField(30));
         I18nUI.tip(gatewayRequestedSubjectField, "settings.gateway.subject.tip");
         
+        panel.add(gwUrlPanel);
+        panel.add(Box.createVerticalStrut(8));
+        panel.add(gwTokenPanel);
+        panel.add(Box.createVerticalStrut(8));
         panel.add(usernamePanel);
         panel.add(Box.createVerticalStrut(8));
         panel.add(passwordPanel);
@@ -433,8 +459,7 @@ public class SettingsPanel extends JPanel {
         ));
 
         // Preset selector
-        String[] presets = {"Ollama", "LM Studio", "llama.cpp", "Custom"};
-        localPresetComboBox = new JComboBox<>(presets);
+        localPresetComboBox = new JComboBox<>(ProviderPreset.localPresets().toArray(new ProviderPreset[0]));
         localPresetComboBox.setMaximumSize(new Dimension(Integer.MAX_VALUE, 30));
         I18nUI.tip(localPresetComboBox, "settings.local.preset.tip");
         localPresetComboBox.addActionListener(e -> applyLocalPreset());
@@ -491,39 +516,39 @@ public class SettingsPanel extends JPanel {
      * Apply selected local preset URL into the endpoint field
      */
     private void applyLocalPreset() {
-        String preset = (String) localPresetComboBox.getSelectedItem();
-        if (preset == null) return;
-        switch (preset) {
-            case "Ollama":
-                localApiUrlField.setText("http://localhost:11434/v1");
-                break;
-            case "LM Studio":
-                localApiUrlField.setText("http://localhost:1234/v1");
-                break;
-            case "llama.cpp":
-                localApiUrlField.setText("http://localhost:8080/v1");
-                break;
-            default:
-                // Custom - leave field as-is
-                break;
-        }
+        ProviderPreset preset = (ProviderPreset) localPresetComboBox.getSelectedItem();
+        if (preset == null || preset.defaultBaseUrl.isEmpty()) return;   // Custom - leave field as-is
+        localApiUrlField.setText(preset.defaultBaseUrl);
     }
 
     /**
-     * Apply the selected hosted-provider preset into the endpoint field. All are
-     * OpenAI-compatible base URLs; the user still supplies their own API key + model.
+     * Apply the selected hosted-provider preset: fill its base URL and, when the current model
+     * is not one of the preset's examples, suggest the first example. The user still supplies
+     * their own API key. The wire format / auth header follow the preset on Save.
      */
     private void applyHostedPreset() {
-        String preset = (String) hostedPresetComboBox.getSelectedItem();
+        if (suppressPresetApply) return;
+        ProviderPreset preset = (ProviderPreset) hostedPresetComboBox.getSelectedItem();
         if (preset == null) return;
-        switch (preset) {
-            case "OpenAI":     apiEndpointField.setText("https://api.openai.com/v1"); break;
-            case "OpenRouter": apiEndpointField.setText("https://openrouter.ai/api/v1"); break;
-            case "Groq":       apiEndpointField.setText("https://api.groq.com/openai/v1"); break;
-            case "Together":   apiEndpointField.setText("https://api.together.xyz/v1"); break;
-            case "DeepSeek":   apiEndpointField.setText("https://api.deepseek.com/v1"); break;
-            default:           /* Custom - leave field as-is */ break;
+        if (!preset.defaultBaseUrl.isEmpty()) {
+            apiEndpointField.setText(preset.defaultBaseUrl);   // Custom keeps whatever was typed
         }
+        if (!preset.exampleModels().isEmpty() && !ProviderPreset.CUSTOM.equals(preset.id)) {
+            Object current = modelComboBox.getSelectedItem();
+            if (current == null || !preset.exampleModels().contains(current.toString())) {
+                modelComboBox.setSelectedItem(preset.exampleModels().get(0));
+            }
+        }
+    }
+
+    /** Id of the hosted preset currently selected in the combo (Custom if none). */
+    private String selectedHostedVendor() {
+        ProviderPreset p = hostedPresetComboBox != null ? (ProviderPreset) hostedPresetComboBox.getSelectedItem() : null;
+        return p != null ? p.id : ProviderPreset.CUSTOM;
+    }
+
+    private static String nullToEmpty(String s) {
+        return s == null ? "" : s;
     }
 
     /** Friendly, localized label for a stored provider id ("hosted"/"local"/"gateway"). */
@@ -570,10 +595,12 @@ public class SettingsPanel extends JPanel {
         // (this ran on every load and silently switched the saved model on the next Save).
         Object curSel = modelComboBox.getSelectedItem();
         String curModel = curSel == null ? "" : curSel.toString().trim();
-        boolean placeholder = curModel.isEmpty() || "Qwen3-235B-FP8".equals(curModel) || "gpt-4o-mini".equals(curModel);
+        String gwModel = SecretsProvider.gatewayModel();
+        boolean placeholder = curModel.isEmpty() || "gpt-4o-mini".equals(curModel)
+                || (!gwModel.isEmpty() && gwModel.equals(curModel));
         if (placeholder) {
             if ("gateway".equals(selectedProvider)) {
-                modelComboBox.setSelectedItem("Qwen3-235B-FP8");
+                if (!gwModel.isEmpty()) modelComboBox.setSelectedItem(gwModel);
             } else if ("hosted".equals(selectedProvider)) {
                 modelComboBox.setSelectedItem("gpt-4o-mini");
             }
@@ -1196,6 +1223,13 @@ public class SettingsPanel extends JPanel {
 
             // API Configuration
             apiProviderComboBox.setSelectedItem(currentSettings.getApiProvider());
+            suppressPresetApply = true;
+            try {
+                hostedPresetComboBox.setSelectedItem(ProviderPreset.hosted(currentSettings.getHostedVendor()));
+            } finally {
+                suppressPresetApply = false;
+            }
+            redactSecretsCheckBox.setSelected(currentSettings.isRedactSecretsForCloud());
             apiEndpointField.setText(currentSettings.getApiEndpoint());
             apiKeyField.setText(currentSettings.getApiKey());
             modelComboBox.setSelectedItem(currentSettings.getModel());
@@ -1214,6 +1248,8 @@ public class SettingsPanel extends JPanel {
             }
             
             // Gateway API Configuration
+            gatewayApiUrlField.setText(nullToEmpty(currentSettings.getGatewayApiUrl()));
+            gatewayTokenUrlField.setText(nullToEmpty(currentSettings.getGatewayTokenUrl()));
             gatewayUsernameField.setText(currentSettings.getGatewayUsername());
             gatewayPasswordField.setText(currentSettings.getGatewayPassword());
             gatewayClientIdField.setText(currentSettings.getGatewayClientId());
@@ -1265,6 +1301,8 @@ public class SettingsPanel extends JPanel {
         try {
             // Update current settings
             currentSettings.setApiProvider((String) apiProviderComboBox.getSelectedItem());
+            currentSettings.setHostedVendor(selectedHostedVendor());
+            currentSettings.setRedactSecretsForCloud(redactSecretsCheckBox.isSelected());
             currentSettings.setApiEndpoint(apiEndpointField.getText().trim());
             currentSettings.setApiKey(apiKeyField.getText().trim());
             currentSettings.setModel((String) modelComboBox.getSelectedItem());
@@ -1281,6 +1319,8 @@ public class SettingsPanel extends JPanel {
             }
 
             // Gateway API Configuration
+            currentSettings.setGatewayApiUrl(gatewayApiUrlField.getText().trim());
+            currentSettings.setGatewayTokenUrl(gatewayTokenUrlField.getText().trim());
             currentSettings.setGatewayUsername(gatewayUsernameField.getText().trim());
             currentSettings.setGatewayPassword(new String(gatewayPasswordField.getPassword()));
             currentSettings.setGatewayClientId(gatewayClientIdField.getText().trim());
@@ -1702,8 +1742,8 @@ public class SettingsPanel extends JPanel {
                 AiApiClient testClient;
                 if ("gateway".equals(selectedProvider)) {
                     testClient = new AiApiClient(
-                        "https://your-keycloak.example.com/realms/your-realm/protocol/openid-connect/token",
-                        "https://your-llm-gateway.example.com/v1",
+                        gatewayTokenUrlField.getText().trim(),
+                        gatewayApiUrlField.getText().trim(),
                         gatewayUsernameField.getText().trim(),
                         new String(gatewayPasswordField.getPassword()),
                         gatewayClientIdField.getText().trim(),
@@ -1712,6 +1752,10 @@ public class SettingsPanel extends JPanel {
                         (Integer) timeoutComboBox.getSelectedItem(),
                         currentSettings != null && currentSettings.isAllowInsecureSsl()
                     );
+                    Object gwModelSel = modelComboBox.getSelectedItem();
+                    String gwModel = gwModelSel != null && !gwModelSel.toString().trim().isEmpty()
+                            ? gwModelSel.toString().trim() : SecretsProvider.gatewayModel();
+                    testClient.configureGateway(gwModel, SecretsProvider.gatewayEndpointCode());
                 } else if ("local".equals(selectedProvider)) {
                     Object localModelSel = localModelComboBox.getSelectedItem();
                     testClient = new AiApiClient(
@@ -1729,6 +1773,7 @@ public class SettingsPanel extends JPanel {
                         (Integer) timeoutComboBox.getSelectedItem(),
                         currentSettings != null && currentSettings.isAllowInsecureSsl()
                     );
+                    testClient.applyPreset(ProviderPreset.hosted(selectedHostedVendor()), redactSecretsCheckBox.isSelected());
                 }
 
                 // Step 1: /models reachability.
@@ -1875,13 +1920,23 @@ public class SettingsPanel extends JPanel {
         final String key = apiKeyField.getText().trim();
         final int timeoutSec = (Integer) timeoutComboBox.getSelectedItem();
         final boolean insecure = currentSettings != null && currentSettings.isAllowInsecureSsl();
+        final boolean gatewaySelected = "gateway".equals(apiProviderComboBox.getSelectedItem());
+        final String vendor = selectedHostedVendor();
         new Thread(() -> {
             try {
-                AiApiClient catalogClient = new AiApiClient(endpoint, key, "", timeoutSec, insecure);
-
-                stdout.println("[Settings] Fetching available models from API...");
-
-                org.json.JSONArray modelsArray = catalogClient.getModels();
+                // A throwaway client for the catalog query; the shared client (used by running scans)
+                // is not changed until the user presses Save.
+                org.json.JSONArray modelsArray;
+                if (gatewaySelected) {
+                    modelsArray = new org.json.JSONArray();
+                    String gwModel = SecretsProvider.gatewayModel();
+                    if (!gwModel.isEmpty()) modelsArray.put(new org.json.JSONObject().put("id", gwModel));
+                } else {
+                    AiApiClient catalogClient = new AiApiClient(endpoint, key, "", timeoutSec, insecure);
+                    catalogClient.applyPreset(ProviderPreset.hosted(vendor), false);
+                    stdout.println("[Settings] Fetching available models from API...");
+                    modelsArray = catalogClient.getModels();
+                }
 
                 SwingUtilities.invokeLater(() -> {
                     if (modelsArray != null && modelsArray.length() > 0) {

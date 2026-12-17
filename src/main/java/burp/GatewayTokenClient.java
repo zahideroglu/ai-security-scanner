@@ -29,6 +29,15 @@ public class GatewayTokenClient {
     private SSLSocketFactory insecureSocketFactory;
     private HostnameVerifier insecureHostnameVerifier;
     
+    /** Model id sent inside the chat payload (from Settings, or {@code gatewayModel} in secrets). */
+    private String model = "";
+    /**
+     * Optional gateway envelope. Some enterprise gateways expect the OpenAI payload wrapped as
+     * {@code {"endpointCode": "<code>", "jsonData": "<payload as string>"}}. When this is blank
+     * (the default) the OpenAI-style payload is posted as-is.
+     */
+    private String endpointCode = "";
+
     // Token cache
     private String cachedToken;
     private long tokenExpiryTime;
@@ -44,6 +53,32 @@ public class GatewayTokenClient {
         this.requestedSubject = requestedSubject;
         this.timeout = timeout;
         this.allowInsecureSsl = allowInsecureSsl;
+    }
+
+    public void setModel(String model) {
+        this.model = model == null ? "" : model.trim();
+    }
+
+    public String getModel() {
+        return model;
+    }
+
+    public void setEndpointCode(String endpointCode) {
+        this.endpointCode = endpointCode == null ? "" : endpointCode.trim();
+    }
+
+    /**
+     * Wrap the OpenAI-style inner payload in the configured gateway envelope, or return it
+     * unchanged when no envelope is configured.
+     */
+    String wrapPayload(JSONObject innerPayload) {
+        if (endpointCode.isEmpty()) {
+            return innerPayload.toString();
+        }
+        JSONObject payload = new JSONObject();
+        payload.put("endpointCode", endpointCode);
+        payload.put("jsonData", innerPayload.toString());
+        return payload.toString();
     }
 
     /**
@@ -70,7 +105,7 @@ public class GatewayTokenClient {
         
         // Build inner payload (OpenAI-compatible format)
         JSONObject innerPayload = new JSONObject();
-        innerPayload.put("model", "Qwen3-235B-FP8");
+        if (!model.isEmpty()) innerPayload.put("model", model);
         innerPayload.put("temperature", temperature);
         innerPayload.put("max_tokens", maxTokens);
         
@@ -83,13 +118,8 @@ public class GatewayTokenClient {
         }
         innerPayload.put("messages", messagesArray);
         
-        // Build outer payload (gateway envelope)
-        JSONObject payload = new JSONObject();
-        payload.put("endpointCode", "LLMServing");
-        payload.put("jsonData", innerPayload.toString());
-
-        // Send request
-        JSONObject response = sendRequestWithRetry(payload.toString(), 3);
+        // Send request (wrapped in the gateway envelope only if one is configured)
+        JSONObject response = sendRequestWithRetry(wrapPayload(innerPayload), 3);
         AIUsageStats.getInstance().recordResponse(response);
         return response;
     }
@@ -115,7 +145,11 @@ public class GatewayTokenClient {
      * Get Keycloak token
      */
     private String getKeycloakToken() throws Exception {
-        URL url = new URL(keycloakUrl);
+        if (keycloakUrl == null || keycloakUrl.trim().isEmpty()) {
+            throw new Exception("Gateway token URL is not set. Enter it in Settings > API (Gateway), "
+                    + "or set gatewayTokenUrl in ~/.appsechunter/secrets.json.");
+        }
+        URL url = new URL(keycloakUrl.trim());
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         
         try {
@@ -178,13 +212,19 @@ public class GatewayTokenClient {
     public AiApiClient.ConnectionTestResult testConnectionDetailed() {
         AiApiClient.ConnectionTestResult result = new AiApiClient.ConnectionTestResult();
         result.endpoint = apiUrl;
-        result.model = "Qwen3-235B-FP8";
+        result.model = model;
 
         long startTime = System.currentTimeMillis();
 
         try {
-            // Test 1: Check if Keycloak URL is valid
-            URL keycloakUrlObj = new URL(keycloakUrl);
+            // Test 1: Check if the token URL is valid
+            if (keycloakUrl == null || keycloakUrl.trim().isEmpty()) {
+                result.success = false;
+                result.message = "Gateway token URL is not set";
+                result.errorDetails = "Enter the token URL in Settings > API (Gateway), or set gatewayTokenUrl in ~/.appsechunter/secrets.json.";
+                return result;
+            }
+            new URL(keycloakUrl.trim());
             result.urlValid = true;
 
             // Test 2: Try to get token
@@ -197,11 +237,8 @@ public class GatewayTokenClient {
             }
 
             // Test 3: Try a simple API call
-            JSONObject testPayload = new JSONObject();
-            testPayload.put("endpointCode", "LLMServing");
-            
             JSONObject innerPayload = new JSONObject();
-            innerPayload.put("model", "Qwen3-235B-FP8");
+            if (!model.isEmpty()) innerPayload.put("model", model);
             innerPayload.put("max_tokens", 10);
             innerPayload.put("temperature", 0.1);
             
@@ -212,9 +249,7 @@ public class GatewayTokenClient {
             testMessages.put(testMsg);
             innerPayload.put("messages", testMessages);
             
-            testPayload.put("jsonData", innerPayload.toString());
-            
-            JSONObject response = sendRequest(testPayload.toString());
+            JSONObject response = sendRequest(wrapPayload(innerPayload));
             
             result.success = true;
             result.message = "Connection successful!";

@@ -28,6 +28,12 @@ public class Settings {
     private String gatewayClientId;
     private String gatewayClientSecret;
     private String gatewayRequestedSubject;
+    private String gatewayTokenUrl;   // OAuth token endpoint for the gateway's token-exchange grant
+
+    // Hosted provider preset id (see burp.llm.ProviderPreset): decides wire format + auth header.
+    private String hostedVendor;
+    // Mask secrets/PII (tokens, cookies, IDs, card numbers) before prompts leave for a cloud provider.
+    private boolean redactSecretsForCloud;
 
     // NEW: Local AI Model Support (Ollama / LM Studio / llama.cpp - OpenAI compatible)
     private String localApiUrl;
@@ -184,7 +190,10 @@ public class Settings {
         settings.language = "tr"; // default UI language: Turkish
 
         // Gateway API defaults — credentials come from SecretsProvider (env / secrets.json), NOT source.
-        settings.gatewayApiUrl = "https://your-llm-gateway.example.com/v1";
+        settings.gatewayApiUrl = orDefault(SecretsProvider.gatewayApiUrl(), "https://your-llm-gateway.example.com/v1");
+        settings.gatewayTokenUrl = SecretsProvider.gatewayTokenUrl();
+        settings.hostedVendor = "openai";
+        settings.redactSecretsForCloud = true;
         settings.gatewayUsername = SecretsProvider.gatewayUsername();
         settings.gatewayPassword = SecretsProvider.gatewayPassword();
         settings.gatewayClientId = SecretsProvider.gatewayClientId();
@@ -293,6 +302,9 @@ public class Settings {
         json.put("gatewayClientId", gatewayClientId);
         json.put("gatewayClientSecret", gatewayClientSecret);
         json.put("gatewayRequestedSubject", gatewayRequestedSubject);
+        json.put("gatewayTokenUrl", gatewayTokenUrl);
+        json.put("hostedVendor", hostedVendor);
+        json.put("redactSecretsForCloud", redactSecretsForCloud);
 
         // Local AI Model settings
         json.put("localApiUrl", localApiUrl);
@@ -397,15 +409,25 @@ public class Settings {
         settings.allowInsecureSsl = json.optBoolean("allowInsecureSsl", false);
         
         // Gateway API settings — credentials from SecretsProvider (env / ~/.appsechunter/secrets.json), not source.
-        settings.gatewayApiUrl = json.optString("gatewayApiUrl", "https://your-llm-gateway.example.com/v1");
+        settings.gatewayApiUrl = json.optString("gatewayApiUrl",
+                orDefault(SecretsProvider.gatewayApiUrl(), "https://your-llm-gateway.example.com/v1"));
+        settings.gatewayTokenUrl = json.optString("gatewayTokenUrl", SecretsProvider.gatewayTokenUrl());
+        if (settings.gatewayTokenUrl == null || settings.gatewayTokenUrl.trim().isEmpty())
+            settings.gatewayTokenUrl = SecretsProvider.gatewayTokenUrl();
+        // Older configs never stored the preset; infer it from the saved base URL so the
+        // right wire format / auth header is used (e.g. an Anthropic URL → native Messages API).
+        settings.hostedVendor = json.optString("hostedVendor",
+                burp.llm.ProviderPreset.guessHostedId(settings.apiUrl));
+        settings.redactSecretsForCloud = json.optBoolean("redactSecretsForCloud", true);
         settings.gatewayUsername = json.optString("gatewayUsername", SecretsProvider.gatewayUsername());
         settings.gatewayPassword = json.optString("gatewayPassword", SecretsProvider.gatewayPassword());
         settings.gatewayClientId = json.optString("gatewayClientId", SecretsProvider.gatewayClientId());
         settings.gatewayClientSecret = json.optString("gatewayClientSecret", SecretsProvider.gatewayClientSecret());
         settings.gatewayRequestedSubject = json.optString("gatewayRequestedSubject", SecretsProvider.gatewayRequestedSubject());
         // Auto-heal configs saved empty by older builds.
-        if (settings.gatewayApiUrl == null || settings.gatewayApiUrl.trim().isEmpty()) {
-            settings.gatewayApiUrl = "https://your-llm-gateway.example.com/v1";
+        if (settings.gatewayApiUrl == null || settings.gatewayApiUrl.trim().isEmpty()
+                || settings.gatewayApiUrl.contains("your-llm-gateway.example.com")) {
+            settings.gatewayApiUrl = orDefault(SecretsProvider.gatewayApiUrl(), "https://your-llm-gateway.example.com/v1");
         }
         if (settings.gatewayUsername == null || settings.gatewayUsername.trim().isEmpty())
             settings.gatewayUsername = SecretsProvider.gatewayUsername();
@@ -556,6 +578,24 @@ public class Settings {
     
     public String getGatewayRequestedSubject() { return gatewayRequestedSubject; }
     public void setGatewayRequestedSubject(String gatewayRequestedSubject) { this.gatewayRequestedSubject = gatewayRequestedSubject; }
+
+    public String getGatewayTokenUrl() { return gatewayTokenUrl; }
+    public void setGatewayTokenUrl(String v) { this.gatewayTokenUrl = v; }
+
+    /** Model for the gateway: the shared model box, else {@code gatewayModel} from secrets. */
+    public String getGatewayModel() {
+        return (model != null && !model.trim().isEmpty()) ? model.trim() : SecretsProvider.gatewayModel();
+    }
+
+    public String getHostedVendor() { return hostedVendor; }
+    public void setHostedVendor(String v) { this.hostedVendor = v; }
+
+    public boolean isRedactSecretsForCloud() { return redactSecretsForCloud; }
+    public void setRedactSecretsForCloud(boolean v) { this.redactSecretsForCloud = v; }
+
+    private static String orDefault(String value, String fallback) {
+        return (value != null && !value.trim().isEmpty()) ? value.trim() : fallback;
+    }
 
     // Local AI Model Getters/Setters
     public String getLocalApiUrl() { return localApiUrl; }

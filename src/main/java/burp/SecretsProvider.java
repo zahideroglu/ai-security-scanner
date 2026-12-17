@@ -27,7 +27,11 @@ import java.nio.file.Files;
  *   "gatewayPassword": "...",
  *   "gatewayClientId": "...",
  *   "gatewayClientSecret": "...",
- *   "gatewayRequestedSubject": "..."
+ *   "gatewayRequestedSubject": "...",
+ *   "gatewayApiUrl": "https://llm-gateway.example.com/v1/chat",
+ *   "gatewayTokenUrl": "https://sso.example.com/realms/x/protocol/openid-connect/token",
+ *   "gatewayModel": "your-gateway-model",
+ *   "gatewayEndpointCode": ""
  * }
  * </pre>
  *
@@ -72,6 +76,29 @@ public final class SecretsProvider {
 
     public static String gatewayRequestedSubject() {
         return resolve("APPSEC_GW_SUBJECT", "gatewayRequestedSubject");
+    }
+
+    /** Gateway chat endpoint URL (optional; can also be entered in Settings). */
+    public static String gatewayApiUrl() {
+        return resolve("APPSEC_GW_API_URL", "gatewayApiUrl");
+    }
+
+    /** OAuth token endpoint used for the gateway's token-exchange grant (optional; also in Settings). */
+    public static String gatewayTokenUrl() {
+        return resolve("APPSEC_GW_TOKEN_URL", "gatewayTokenUrl");
+    }
+
+    /** Default model id for the gateway (optional; the model box in Settings wins when set). */
+    public static String gatewayModel() {
+        return resolve("APPSEC_GW_MODEL", "gatewayModel");
+    }
+
+    /**
+     * Optional gateway envelope code. When set, chat payloads are sent as
+     * {@code {"endpointCode": <code>, "jsonData": "<payload>"}}; when blank they are posted as-is.
+     */
+    public static String gatewayEndpointCode() {
+        return resolve("APPSEC_GW_ENDPOINT_CODE", "gatewayEndpointCode");
     }
 
     /** True if secrets are available from any source (per-user file or the jar-bundled defaults). */
