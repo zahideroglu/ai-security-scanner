@@ -1,0 +1,12 @@
+# OWASP Juice Shop for the AppSec Hunter benchmark. Run it only on your own machine:
+#   docker compose -f benchmark/juice-shop/docker-compose.yml up -d
+# then browse http://localhost:3000 through Burp. Stop it with "down" when you are done.
+services:
+  juice-shop:
+    # Pinned by version AND digest (never "latest"): the benchmark must score the same target every run,
+    # and a moved tag must not change what gets pulled. To update, take the new tag's index digest from
+    # the registry and change both together.
+    image: bkimminich/juice-shop:v20.5.0@sha256:c9fee339f833aafdcd7da115c9b99409f2766de5e2882f0267838efafbfedd09
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: "no"

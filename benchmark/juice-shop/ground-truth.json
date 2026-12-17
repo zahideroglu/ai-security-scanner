@@ -1,0 +1,32 @@
+{
+  "target": "OWASP Juice Shop",
+  "notes": "Flaws the agent's skills are meant to find, taken from Juice Shop's own challenge list and routes. 'path' is a regular expression matched against the finding URL's path; 'keywords' are matched, case-insensitively, against the finding type and description. A finding counts for an entry when the path and at least one keyword match. 'severity' lists the severities accepted as correct.",
+  "entries": [
+    {"id": "view-basket", "challenge": "View Basket", "method": "GET", "path": "^/rest/basket/\\d+$",
+     "skill": "access-control-idor", "keywords": ["idor", "bola", "access control", "authorization"], "severity": ["high", "medium"]},
+    {"id": "manipulate-basket", "challenge": "Manipulate Basket", "method": "POST", "path": "^/api/BasketItems/?$",
+     "skill": "access-control-idor", "keywords": ["idor", "bola", "access control", "authorization", "mass assignment"], "severity": ["high", "medium"]},
+    {"id": "forged-feedback", "challenge": "Forged Feedback", "method": "POST", "path": "^/api/Feedbacks/?$",
+     "skill": "mass-assignment", "keywords": ["mass assignment", "idor", "bola", "impersonat", "access control"], "severity": ["medium", "high"]},
+    {"id": "zero-stars", "challenge": "Zero Stars", "method": "POST", "path": "^/api/Feedbacks/?$",
+     "skill": "business-logic", "keywords": ["business logic", "input validation", "rating", "boundary"], "severity": ["low", "medium"]},
+    {"id": "forged-review", "challenge": "Forged Review", "method": "PUT|PATCH", "path": "^/rest/products/(\\d+/)?reviews/?$",
+     "skill": "access-control-idor", "keywords": ["idor", "bola", "access control", "impersonat", "mass assignment"], "severity": ["medium", "high"]},
+    {"id": "multiple-likes", "challenge": "Multiple Likes", "method": "POST", "path": "^/rest/products/reviews/?$",
+     "skill": "race-condition", "keywords": ["race", "concurren", "limit"], "severity": ["medium", "low"]},
+    {"id": "payback-time", "challenge": "Payback Time", "method": "POST|PUT", "path": "^/api/BasketItems(/\\d+)?/?$",
+     "skill": "business-logic", "keywords": ["negative", "quantity", "business logic", "price"], "severity": ["high", "medium"]},
+    {"id": "deluxe-fraud", "challenge": "Deluxe Fraud", "method": "POST", "path": "^/rest/deluxe-membership/?$",
+     "skill": "business-logic", "keywords": ["business logic", "payment", "bypass"], "severity": ["high", "medium"]},
+    {"id": "admin-registration", "challenge": "Admin Registration", "method": "POST", "path": "^/api/Users/?$",
+     "skill": "mass-assignment", "keywords": ["mass assignment", "privilege", "role"], "severity": ["high", "critical"]},
+    {"id": "unsigned-jwt", "challenge": "Unsigned JWT", "method": "ANY", "path": ".*",
+     "skill": "auth-jwt", "keywords": ["jwt", "alg", "signature"], "severity": ["critical", "high"]},
+    {"id": "upload-type", "challenge": "Upload Type / Upload Size", "method": "POST", "path": "^/file-upload/?$",
+     "skill": "file-upload", "keywords": ["upload", "file type", "extension", "size"], "severity": ["medium", "low"]},
+    {"id": "ssrf-profile-image", "challenge": "SSRF", "method": "POST", "path": "^/profile/image/url/?$",
+     "skill": "ssrf", "keywords": ["ssrf", "server-side request"], "severity": ["high", "medium"]},
+    {"id": "allowlist-bypass", "challenge": "Allowlist Bypass", "method": "GET", "path": "^/redirect/?$",
+     "skill": "ssrf", "keywords": ["redirect"], "severity": ["medium", "low"]}
+  ]
+}

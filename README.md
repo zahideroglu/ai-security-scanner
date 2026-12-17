@@ -17,6 +17,22 @@
 
 ---
 
+## 🤖 A Burp AT style agent on your own model
+
+PortSwigger's Burp AT plans and runs testing with Burp's tools, on PortSwigger's AI infrastructure, paid with AI credits (a monthly Starter allowance with a Professional licence, then larger packages or extra credits). AppSec Hunter aims for the same way of working with **the model you choose**: a local model on your own machine (Ollama, LM Studio, llama.cpp, vLLM) or your own API key for Anthropic, OpenAI, Gemini, Azure OpenAI, OpenRouter, Mistral and others.
+
+| | Burp AT | AppSec Hunter |
+|---|---|---|
+| Model | PortSwigger's AI infrastructure | Your local model or your own API key |
+| Cost | AI credits | Your own compute or provider bill; nothing per scan to us |
+| Traffic leaves your machine | Yes, to PortSwigger's AI service | Not with a local model; cloud calls mask secrets first |
+| Explain / explore a request or issue | Yes | Yes: right-click **Explain selection**, **Explore this request**, **Explore this issue** |
+| Agent you can steer | Yes | Manual, Smart or Autonomous modes, per-tool approval, effort level, requests logged to the site map |
+| Skills | PortSwigger's | Bundled skills (IDOR/BOLA, business logic, JWT, mass assignment, SSRF, GraphQL, OAuth, file upload, race condition) plus your own Markdown skills |
+| Measured detection quality | See PortSwigger | **Not yet measured**: the [Juice Shop benchmark](docs/benchmark.md) is ready to run, its results table is empty |
+
+Burp AT details are from PortSwigger's documentation as of December 2026. AppSec Hunter is an independent project, not affiliated with PortSwigger.
+
 ## 📋 Overview
 
 **AppSecHunter** is a Burp Suite extension that combines a **fast, deterministic OWASP scanning engine** with a full **agentic AI layer** for triage, adjudication, access-control matrix testing, and a built-in security assistant. Works with **cloud** (OpenAI-compatible) or **local** AI models (Ollama / LM Studio / llama.cpp), so your traffic can stay on your machine.
@@ -542,6 +558,10 @@ src/main/resources/
 
 **Changed (agent skills)**
 - Read-only runs skip skills that need state-changing requests instead of spending model calls on requests that would be refused.
+
+**Added (benchmark and launch)**
+- **Juice Shop benchmark kit**: `benchmark/juice-shop/docker-compose.yml`, a 13-entry ground truth tied to Juice Shop's own challenges and routes, and `benchmark/score.py`, which scores a SARIF export (recall, precision, severity accuracy, fabricated critical). Steps in [docs/benchmark.md](docs/benchmark.md).
+- README section comparing the approach with Burp AT, and a [demo recording plan](docs/demo-plan.md).
 
 ---
 
