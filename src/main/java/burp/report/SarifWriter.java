@@ -29,7 +29,7 @@ public final class SarifWriter {
         JSONObject driver = new JSONObject();
         driver.put("name", "AppSecHunter");
         driver.put("informationUri", "https://github.com/zahideroglu/ai-security-scanner");
-        driver.put("version", "2.0");
+        driver.put("version", burp.BurpExtender.VERSION);
 
         // Collect unique rules keyed by ruleId, preserving first-seen order.
         Map<String, JSONObject> rules = new LinkedHashMap<>();

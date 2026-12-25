@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.1-blue.svg)
+![Version](https://img.shields.io/badge/version-2.2-blue.svg)
 ![Java](https://img.shields.io/badge/Java-8-orange.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Burp Suite](https://img.shields.io/badge/Burp%20Suite-Compatible-red.svg)
@@ -27,8 +27,8 @@ PortSwigger's Burp AT plans and runs testing with Burp's tools, on PortSwigger's
 | Cost | AI credits | Your own compute or provider bill; nothing per scan to us |
 | Traffic leaves your machine | Yes, to PortSwigger's AI service | Not with a local model; cloud calls mask secrets first |
 | Explain / explore a request or issue | Yes | Yes: right-click **Explain selection**, **Explore this request**, **Explore this issue** |
-| Agent you can steer | Yes | Manual, Smart or Autonomous modes, per-tool approval, effort level, requests logged to the site map |
-| Skills | PortSwigger's | Bundled skills (IDOR/BOLA, business logic, JWT, mass assignment, SSRF, GraphQL, OAuth, file upload, race condition) plus your own Markdown skills |
+| Agent you can steer | Yes | One conversation per task; Manual, Smart or Autonomous modes, per-tool approval, effort level, requests logged to the site map |
+| Skills | PortSwigger's | Bundled skills (IDOR/BOLA, API security, business logic, JWT, mass assignment, cache deception, SSRF, GraphQL, OAuth, file upload, race condition) plus your own Markdown skills |
 | Measured detection quality | See PortSwigger | **Not yet measured**: the [Juice Shop benchmark](docs/benchmark.md) is ready to run, its results table is empty |
 
 Burp AT details are from PortSwigger's documentation as of December 2026. AppSec Hunter is an independent project, not affiliated with PortSwigger.
@@ -37,7 +37,14 @@ Burp AT details are from PortSwigger's documentation as of December 2026. AppSec
 
 **AppSecHunter** is a Burp Suite extension that combines a **fast, deterministic OWASP scanning engine** with a full **agentic AI layer** for triage, adjudication, access-control matrix testing, and a built-in security assistant. Works with **cloud** (OpenAI-compatible) or **local** AI models (Ollama / LM Studio / llama.cpp), so your traffic can stay on your machine.
 
-> ### 🆕 Latest (2026-06 → 2026-07) — access-control–first, WAF-aware, banking-grade
+> ### 🆕 New in v2.2 — work with the agent in a conversation
+> - **Task tab**: tell the agent what to test and steer it as it works; it uses Burp's site map, Proxy history, Repeater and the built-in checks, and asks before risky requests.
+> - **Tasks survive a restart**, encrypted, per Burp project.
+> - **JavaScript analysis** and a **signed-in crawl** find endpoints the interface does not show.
+>
+> The full list is in the [changelog](#-changelog).
+
+> ### Earlier (2026-06 → 2026-07) — access-control–first, WAF-aware, banking-grade
 > The tool now leans into what Burp's own scanner **cannot** do well: **IDOR / BOLA / BAC (broken access control)**. Highlights of the current line:
 > - **Ownership-aware IDOR/BOLA** (`OwnershipOracle`) — public-resource + own-data discriminators remove the two biggest IDOR false positives; a candidate is reported only when another owner's identity data is in the response. Also covers **nested / array JSON ids** (`{"account":{"id":…}}`, `[{"orderId":…}]`) that Burp's flat parameter model misses, plus **write-IDOR** (PUT/PATCH replay with a status oracle, consent-gated).
 > - **AI-only by default** — the deterministic module barrage and `/logs`,`/api` directory brute-forcing are **off by default**; a scan focuses its requests on IDOR/BOLA/BAC. (SQLi & XSS checks were **removed** — Burp covers those.)
@@ -70,15 +77,15 @@ This is a working research tool, not a measured product. What that means concret
 
 **Not verified**
 - **Detection quality has not been measured.** [`docs/benchmark.md`](docs/benchmark.md) defines a scorecard (precision, recall, fabricated-critical count) against OWASP Juice Shop / DVWA; its run history is empty. There are no precision or recall numbers, so treat every finding as a lead to verify.
-- The November 2026 audit fixes (see the changelog) are unit-tested but have not yet been exercised inside Burp against a live target.
+- v2.2 was tried in an isolated Burp Suite Community 2023.3.3, against small practice servers only. It has **not** been tried in Burp Suite Professional or against a real application, and storing tasks with the real macOS Keychain has not been tried end to end.
 
 **Known limitations**
 - *Single-identity IDOR* swaps numeric ids only and reports a candidate only after an AI confirmation. Two objects of the same owner can look like "another owner's data" to it.
 - *Cross-owner BOLA* can only confirm a finding when two identities are proven to be different accounts — in practice, configure login profiles for at least two accounts. "Ownership" is inferred from "accessed with HTTP 200", so data shared between accounts can still be flagged.
 - *APIs that read with POST* (gateway / RPC style) are tested only with the test-environment consent, because the same replay would re-submit a real write.
 - *WAF breaker*: a WAF that blocks with a bare 403 and no recognisable block page is not detected.
-- *Agent*: its prompts are not yet credential-redacted; its read-only guard checks the base request's method, and a model-supplied path or method-override header is not yet re-validated against Burp's scope exclusions.
-- *Not usable as shipped*: the Enterprise Gateway provider (its token endpoint is a placeholder with no setting).
+- *Agent prompts*: secrets are masked only for hosted providers. Local and Enterprise Gateway models receive the traffic as it is.
+- *Task conversation*: small local models (8B) find a planted flaw in some runs and miss it in others. There is no token or cost quota, and one task does not split its work over parallel agents. Tasks are kept across restarts on macOS only.
 - Built on the legacy Burp Extender API. The local database is one file shared by all engagements.
 
 ---
@@ -289,7 +296,7 @@ Tune from **Settings → Detection Engine**: `maxRequestsPerMinute`, `maxRequest
 # IMPORTANT: point JAVA_HOME at a real JDK 8 (not the system JRE)
 export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Home
 ./gradlew clean jar
-# Output: build/libs/appsechunter-2.1.jar
+# Output: build/libs/appsechunter-2.2.jar
 ```
 
 ### Load in Burp
@@ -332,19 +339,20 @@ If none is set, the relevant field is simply blank until you fill it in. See `bu
    - **Enterprise Gateway** *(advanced)*: OAuth token-exchange (e.g. Keycloak) → your internal LLM gateway. Set the gateway URL and token URL in the panel (or in `secrets.json`).
 2. *(optional)* **Settings → Detection Engine → Ambient card** — passive triage and the autonomous hunter are **on by default** *(2026-06-25)*; here you only tune their **budgets** (token / time / concurrency), min score, and router mode. The hunter auto-starts on load — stop it from the **Copilot panel kill switch**.
 3. **Browse the target** through Burp's proxy so requests land in the site map / history (feeds ambient triage and role harvesting).
-4. **Right-click a request → AppSecHunter →**:
+4. **Task** tab: pick the target and the control mode, then write what you want tested, or right-click a request → **Add to task** first. Approve, reject or redirect the requests the agent asks about.
+5. For the one-click campaign instead, **right-click a request → AppSecHunter →**:
    - **Hepsini Tara — Tam Otomatik** *(recommended)* — one confirmation dialog, then the campaign fires in background threads: **auto auth-matrix** and the AI-framework fingerprint always; with AI configured, the AI site hunt and one merged access-control run (single-identity IDOR, **cross-owner BOLA**, chain BOLA, **agentic pass**). The deterministic fast/site scans are added only if the **heuristic layer** is enabled. Fresh login sessions are minted from your login profiles. Launching from a request outside Burp's scope asks first.
    - **Tara — Sadece bu istek (hızlı)** — fast deterministic scan + AI playbook for the selected request only.
    - **Add Session (rol ekle — opsiyonel)** — manually add a role cookie/header to improve matrix accuracy.
    - **Login isteği olarak kaydet** — store the selected request as a login for session renewal.
-5. **Scanner toolbar** (in the Scanner tab): **🚀 Hepsini Tara** (pick a request, then fires the full campaign) · **+ New Scan** · **Scan Domain** · **Close Tab**.
-6. Watch progress in **Detection** (per-run sub-tabs, live Active Tests table, counters, request/response preview). Findings collect in **Findings** and Burp **Issues**.
-7. **Yetki Matrisi** tab: review the colour-coded role × endpoint grid; export as CSV or HTML.
-8. **Copilot** tab: act on Opportunities, watch the hunter's budget meter / kill switch, ask endpoint-specific questions.
+6. Watch those runs under **Advanced → Full scan** and **Advanced → Other scans**. Findings collect in **Findings** and Burp **Issues**.
+7. **Advanced → Authorization Matrix**: review the colour-coded role × endpoint grid; export as CSV or HTML.
+8. **Advanced → Copilot**: act on Opportunities, watch the hunter's budget meter / kill switch, ask endpoint-specific questions.
 
 ### Context menu *(v2.1 — menu-v5)*
 ```
 AppSecHunter ▸
+├─ Göreve ekle                     ← attach this request to the task conversation; sends nothing
 ├─ Hepsini Tara — Tam Otomatik     ← recommended; fires the campaign in background (one confirm)
 ├─ Tara — Sadece bu istek (hızlı)  ← AI playbook (+ deterministic scan if the heuristic layer is on)
 ├─ Add Session (rol ekle — opsiyonel) ← add a role for matrix accuracy
@@ -382,6 +390,8 @@ A skill is a Markdown file that tells the agent how to hunt one class of flaw on
 | Business logic | write requests with a body, price/quantity fields | negative and boundary values, workflow skips |
 | Authentication & JWT | a real JWT in the request | alg/kid/claim tampering |
 | Mass assignment | write requests with a body | hidden role/owner fields |
+| **API security** | signed-in API requests | admin functions, excessive data, old versions, content-type switching |
+| **Cache deception** | cacheable, signed-in reads | path and extension tricks, dropped cookies |
 | Multi-step chain | a few seed endpoints | chained flows |
 | **SSRF** | URL-like parameters | Burp Collaborator payloads and polling when available (Burp Pro) |
 | **GraphQL** | GraphQL paths or bodies | introspection, field suggestions, object-level access, batching |
@@ -399,11 +409,12 @@ A skill is a Markdown file that tells the agent how to hunt one class of flaw on
 
 | Tab | Description |
 |-----|-------------|
-| **Scanner** | Interactive per-request scan tabs + AI chat |
-| **Detection** | Live, persistent per-run view: stages, Active Tests table, B-series probe results, request/response preview |
+| **Task** | The conversation with the agent: tasks on the left, what was said and done in the middle, approvals and findings inline |
 | **Findings** | Global de-duplicated findings list; needs-review leads flagged; reproduction note, evidence bundle, SARIF export, false-positive marking |
-| **Yetki Matrisi** | Authorization Matrix — role × endpoint colour-coded grid; CSV/HTML export; **🔐 Login Profilleri** button (fresh-session login profiles, moved here 2026-06-25) |
-| **Copilot** | Ambient Opportunities feed, context-aware chat, hunter kill switch + budget meter |
+| **Advanced → Full scan** | The step-by-step automatic scan: crawl, surface, matrix, access, agent |
+| **Advanced → Other scans** | Per-run view of the right-click scans: stages, Active Tests table, request/response preview |
+| **Advanced → Authorization Matrix** | Role × endpoint colour-coded grid; CSV/HTML export; **🔐 Login Profilleri** button (fresh-session login profiles) |
+| **Advanced → Copilot** | Ambient Opportunities feed, context-aware chat, hunter kill switch + budget meter |
 | **Settings** | AI provider, Detection Engine, Ambient Copilot, Authorization Matrix configuration |
 
 ---
@@ -457,9 +468,15 @@ src/main/java/burp/
 ├── Settings.java / SettingsPanel.java / SettingsManager.java
 ├── SecretsProvider.java         # env → ~/.appsechunter/secrets.json → jar-bundled /secrets.json
 ├── FindingsPanel.java / DetectionRunView.java
+├── ChatPanel.java               # Task tab: the conversation screen
+├── TaskPanel.java               # Advanced → Full scan
 ├── AssistantPanel.java          # Copilot surface (Opportunities + context chat + hunter controls)
 ├── MultiSessionTester.java      # session store + replayAs (header + body-carried tokens)
 ├── Finding.java / CustomScanIssue.java / DatabaseManager.java
+│
+├── chat/                        # Conversation (agent loop), BurpChatEnv (its tools), TaskKeeper (encrypted storage)
+├── task/                        # the step-by-step scan: ScanTask, ScanStepExecutor, TaskGate, TaskBoard
+├── session/                     # CredentialStore (AES-GCM, macOS Keychain), SessionKeeper
 │
 ├── authz/                       # Authorization Matrix + Scenario BOLA + login profiles
 │   ├── AuthMatrixPanel.java     #   colour-coded Yetki Matrisi tab + CSV/HTML export + Login Profilleri button
@@ -512,7 +529,7 @@ src/main/java/burp/
 │
 ├── engine/                      # AgentPentestEngine (ReAct) + SharedRateLimiter (global WAF/FW funnel) + RunControl (stop signal)
 ├── report/                      # ReproStep/ReproExporter (curl, HAR), Standards (CVSS/OWASP/WSTG), SarifWriter, DOCX report
-├── recon/                       # AiEndpointDiscoverer (behind contentDiscoveryEnabled), AiFrameworkProbe
+├── recon/                       # AiEndpointDiscoverer (behind contentDiscoveryEnabled), AiFrameworkProbe, JsAnalyzer/JsSurfaceScanner, SessionCrawler
 ├── i18n/                        # I18n catalog (800+ keys, TR/EN) + I18nUI + Glyphs
 ├── playbook/                    # Playbook, PlaybookLibrary, PlaybookRouter (+ resources/playbooks/*.md)
 └── PoCGenerator.java (reproduction note) / FilterEngine.java / ColorScheme.java
@@ -526,7 +543,40 @@ src/main/resources/
 
 ## 📝 Changelog
 
-### Unreleased — provider layer
+### v2.2 (2026-12-25) — Task conversation · tasks that survive a restart · JavaScript analysis
+
+**Task tab: a conversation with an agent that has tools**
+- The **Task** tab is now an ongoing conversation (`burp.chat`, `ChatPanel`). You say what you want; the agent reads the site map and Proxy history, sends changed requests, replays them as another saved identity, compares responses, starts the built-in checks (signed-in crawl, JavaScript analysis, identities, authorization matrix, cross-account access), opens requests in Repeater and files findings.
+- Several tasks side by side. Write while the agent works: messages queue, **Run now** moves on to one, **Stop** keeps the task open. `/goal` keeps it working until a result is reached; `/` also lists the skills. **Add to task** in the right-click menu attaches a request.
+- **Approvals show the exact request that will be sent**: approve, approve for this task, reject, or reject and say what to do instead. Adding a host to the scope, sending an identity's credentials to a new host, and changing data on a host that is not the task's target are asked in every mode.
+- A finding can only rest on responses the agent obtained and compared itself. It is shown as verified only with independent proof, otherwise as needs-review.
+- The former step-by-step scan is under **Advanced → Full scan**, with one start card (target, mode, plan) instead of up to three dialogs.
+
+**Tasks survive a Burp restart**
+- Conversation, findings, evidence, goal and queued messages come back per Burp project (`TaskKeeper`). Nothing runs by itself after a restart, and the test-environment box and earlier approvals are deliberately not restored.
+- Files are AES-256-GCM encrypted under `~/.appsechunter/tasks`, with the key in the macOS Keychain. With no key (including on other systems) or no readable project name, nothing is written and the screen says so. A task unused for 90 days is deleted.
+- Kept traffic is limited to 2 MB per message and 8 MB per task. Temporary projects share one list, because Burp gives them all the same name.
+
+**Discovery**
+- **JavaScript analysis** (`JsAnalyzer`, `JsSurfaceScanner`): API endpoints, hardcoded secrets (masked, the value is never stored), internal hosts and source maps. At most 10 GETs for source maps and 30 read-only GETs to confirm endpoints; confirmed ones join the site map and are tested by the later steps.
+- **Signed-in crawl** (`SessionCrawler`): a read-only walk per saved identity, same host only, at most 60 pages; links that look like an action or a logout are never followed.
+
+**Skills**
+- New **API security** and **web cache deception** skills; deeper IDOR, business logic, JWT, mass assignment and GraphQL skills. `send_request` can change up to three more things in the same request (`also`).
+
+**Fixed (detection)**
+- Replaying a request without a body as another identity lost the blank line after the headers, so the replay hung until the timeout. Bodies are now passed through byte for byte.
+- A saved login is used only for the identity it was saved for; before, one account could end up compared with itself.
+- Endpoints whose object id starts with digits such as `500` or `404` were silently left out of access-control checks. Sub-resources of an object (`/accounts/{id}/transactions`) are now tested as well.
+- The authorization matrix judges the response the unauthorized identity received, and reports one finding per route instead of one per account of the same role.
+- "Verified" needs a deterministic check: the model's word alone, or a model that could not be reached, gives needs-review.
+- Local "thinking" models no longer spend the whole reply on reasoning and return nothing (Settings can turn reasoning back on).
+
+**Fixed (safety)**
+- Logout requests are never replayed, and `X-Original-URL` / `X-Rewrite-URL` values pass the same host and logout checks as the request line.
+- Pausing the background hunter now also interrupts the hunt already running.
+
+#### Also new in v2.2: provider layer, agent control and skills
 
 **Added**
 - **Anthropic (Claude) native support** through the Messages API (`x-api-key`, system prompt as a top-level field, thinking blocks dropped, `refusal` surfaced as an error).
@@ -696,7 +746,8 @@ src/main/resources/
 
 ## 🔐 Security & privacy
 - With a **local model**, AI calls go only to the local endpoint you configured.
-- With a hosted provider, prompts contain request/response excerpts from the target. Credentials (cookies, bearer tokens, API keys, passwords) are stripped from the Copilot, PoC and workflow prompts; the agent's own prompts are **not yet redacted**.
+- With a hosted provider, prompts contain request/response excerpts from the target. Credentials (cookies, bearer tokens, API keys, passwords) are stripped from the Copilot, PoC and workflow prompts; in every other prompt, the agent's included, **Mask secrets before sending to the cloud** replaces them with placeholders. Local and Enterprise Gateway calls are not masked.
+- Task conversations are stored encrypted under `~/.appsechunter/tasks` (key in the macOS Keychain) and deleted after 90 days without use.
 - Scan results are stored locally in SQLite (`~/.burp_ai_scanner.db`, one file for all engagements); API keys and login profiles are kept in Burp's preferences in plain text.
 - Every request this extension sends carries an identifying header (`X-AppSecHunter-Scan`, switchable in Settings) so the target's defenders can tell authorized test traffic from an attack.
 - Only run active scans against authorized targets.
