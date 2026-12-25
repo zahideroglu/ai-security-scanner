@@ -55,18 +55,19 @@ class ScanTaskTest {
         TaskSummary s = task(AI, (step, ctx, l) -> { ran.add(step); return StepOutcome.done("ok", null); }, rec)
                 .runBlocking();
 
-        assertEquals(Arrays.asList(TaskStep.PREPARE, TaskStep.SURFACE, TaskStep.MATRIX,
+        assertEquals(Arrays.asList(TaskStep.PREPARE, TaskStep.CRAWL, TaskStep.SURFACE, TaskStep.MATRIX,
                 TaskStep.ACCESS, TaskStep.AGENT), ran);
         assertEquals(Arrays.asList(
-                "task-start 5",
+                "task-start 6",
                 "start PREPARE", "end PREPARE DONE",
+                "start CRAWL", "end CRAWL DONE",
                 "start SURFACE", "end SURFACE DONE",
                 "start MATRIX", "end MATRIX DONE",
                 "start ACCESS", "end ACCESS DONE",
                 "start AGENT", "end AGENT DONE",
                 "task-end"), rec.events);
         assertFalse(s.stopped);
-        assertEquals(5, s.count(StepOutcome.Status.DONE));
+        assertEquals(6, s.count(StepOutcome.Status.DONE));
     }
 
     // ------------------------------------------------------------------ skip
@@ -78,7 +79,7 @@ class ScanTaskTest {
         TaskSummary s = task(NO_AI, (step, ctx, l) -> { ran.add(step); return StepOutcome.done("ok", null); }, rec)
                 .runBlocking();
 
-        assertEquals(Arrays.asList(TaskStep.PREPARE, TaskStep.SURFACE, TaskStep.MATRIX, TaskStep.ACCESS), ran);
+        assertEquals(Arrays.asList(TaskStep.PREPARE, TaskStep.CRAWL, TaskStep.SURFACE, TaskStep.MATRIX, TaskStep.ACCESS), ran);
         assertEquals(StepOutcome.Status.DONE, s.outcomes.get(TaskStep.ACCESS).status,
                 "cross-owner BOLA needs no model");
         assertEquals(StepOutcome.Status.SKIPPED, s.outcomes.get(TaskStep.AGENT).status);
@@ -101,7 +102,7 @@ class ScanTaskTest {
         }, rec, new PrintWriter(errText, true));
         TaskSummary s = t.runBlocking();
 
-        assertEquals(5, ran.size(), "every step was attempted");
+        assertEquals(6, ran.size(), "every step was attempted");
         StepOutcome failed = s.outcomes.get(TaskStep.SURFACE);
         assertEquals(StepOutcome.Status.FAILED, failed.status);
         assertFalse(failed.summary.contains("hunter2"), "the step row gets a plain line, not the exception text");
@@ -134,8 +135,8 @@ class ScanTaskTest {
             l.onStageProgress(DetectionStage.EXECUTE, "working");
             return StepOutcome.done("ok", null);
         }, broken, null).runBlocking();
-        assertEquals(5, ran.size());
-        assertEquals(5, s.count(StepOutcome.Status.DONE));
+        assertEquals(6, ran.size());
+        assertEquals(6, s.count(StepOutcome.Status.DONE));
     }
 
     // ------------------------------------------------------------------ stop
@@ -158,14 +159,14 @@ class ScanTaskTest {
         TaskSummary s = holder[0].runBlocking();
 
         assertTrue(sawAbort[0], "the running step's listener reports the stop");
-        assertEquals(Arrays.asList(TaskStep.PREPARE, TaskStep.SURFACE), ran, "no step starts after Stop");
+        assertEquals(Arrays.asList(TaskStep.PREPARE, TaskStep.CRAWL, TaskStep.SURFACE), ran, "no step starts after Stop");
         assertTrue(s.stopped);
         assertEquals(StepOutcome.Status.DONE, s.outcomes.get(TaskStep.PREPARE).status);
         assertEquals(StepOutcome.Status.STOPPED, s.outcomes.get(TaskStep.SURFACE).status,
                 "a step that returned after Stop did not finish its work");
         assertEquals(StepOutcome.Status.NOT_RUN, s.outcomes.get(TaskStep.MATRIX).status);
         assertEquals(StepOutcome.Status.NOT_RUN, s.outcomes.get(TaskStep.AGENT).status);
-        assertEquals(2, s.findings.size(), "what was found before the stop is kept");
+        assertEquals(3, s.findings.size(), "what was found before the stop is kept");
         assertFalse(rec.events.contains("start MATRIX"));
     }
 
@@ -176,7 +177,7 @@ class ScanTaskTest {
         t.stop();
         TaskSummary s = t.runBlocking();
         assertTrue(ran.isEmpty());
-        assertEquals(5, s.count(StepOutcome.Status.NOT_RUN));
+        assertEquals(6, s.count(StepOutcome.Status.NOT_RUN));
         assertTrue(s.stopped);
     }
 
@@ -206,7 +207,7 @@ class ScanTaskTest {
         t.start();
         t.start(); // second call is ignored
         assertTrue(finished.await(5, TimeUnit.SECONDS));
-        assertEquals(5, ran.size(), "the plan ran exactly once");
+        assertEquals(6, ran.size(), "the plan ran exactly once");
         assertFalse(t.isRunning());
         assertThrows(IllegalStateException.class, t::runBlocking);
     }

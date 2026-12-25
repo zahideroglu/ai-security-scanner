@@ -9,6 +9,8 @@ package burp.task;
 public enum TaskStep {
     /** Scope is settled; sign in with the login profiles and work out one usable identity per role. */
     PREPARE("task.step.prepare"),
+    /** Read-only walk of the app with each identity, so the later steps see what only signed-in users reach. */
+    CRAWL("task.step.crawl"),
     /** The endpoints to test (site map + proxy history) and the AI-application framework fingerprint. */
     SURFACE("task.step.surface"),
     /** Role × endpoint authorization matrix. */

@@ -106,11 +106,14 @@ public class AccessModelBuilder {
             IResponseInfo resp = helpers.analyzeResponse(h.getResponse());
             if (resp.getStatusCode() != 200) return; // owner could actually access it
             IRequestInfo req = helpers.analyzeRequest(h);
+            // The endpoint the object is reached through. /accounts/6001 and /accounts/6001/transactions are
+            // one object on two endpoints, and each is recorded so each gets its own cross-owner test.
+            String endpoint = burp.scan.EndpointKey.of(req.getMethod(), req.getUrl().getPath());
             String[] segs = req.getUrl().getPath().split("/");
             for (int i = 0; i < segs.length; i++) {
                 if (looksLikeId(segs[i])) {
                     String type = (i > 0 && !segs[i - 1].isEmpty()) ? segs[i - 1] : "object";
-                    model.add(new AccessModel.OwnedObject(role, type, segs[i], "path", segs[i], h));
+                    model.add(new AccessModel.OwnedObject(role, type, segs[i], "path", segs[i], h, endpoint));
                 }
             }
             for (IParameter p : req.getParameters()) {
@@ -124,7 +127,7 @@ public class AccessModelBuilder {
                         || OwnershipOracle.isAccountOwnershipParam(n)) {
                     String val = p.getValue();
                     if (val != null && ID_VAL.matcher(val).matches()) {
-                        model.add(new AccessModel.OwnedObject(role, n, val, "param", p.getName(), h));
+                        model.add(new AccessModel.OwnedObject(role, n, val, "param", p.getName(), h, endpoint));
                     }
                 }
             }
@@ -140,7 +143,7 @@ public class AccessModelBuilder {
                         if ((ID_NAMES.contains(jn) || jn.endsWith("id") || jn.endsWith("_id")
                                 || OwnershipOracle.isAccountOwnershipParam(jn))
                                 && hit.value != null && ID_VAL.matcher(hit.value).matches()) {
-                            model.add(new AccessModel.OwnedObject(role, jn, hit.value, "json", hit.name, h));
+                            model.add(new AccessModel.OwnedObject(role, jn, hit.value, "json", hit.name, h, endpoint));
                         }
                     }
                 }

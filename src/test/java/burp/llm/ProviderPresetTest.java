@@ -58,4 +58,20 @@ class ProviderPresetTest {
             if (p.keyRequired) assertTrue(p.defaultBaseUrl.startsWith("https://"), p.id);
         }
     }
+
+    /** Under a Turkish default locale "I".toLowerCase() is a dotless "ı": ids and hosts must not be folded with it. */
+    @Test
+    void presetLookupDoesNotDependOnTheDefaultLocale() {
+        java.util.Locale before = java.util.Locale.getDefault();
+        java.util.Locale.setDefault(new java.util.Locale("tr", "TR"));
+        try {
+            assertEquals("openai", ProviderPreset.hosted("OPENAI").id);
+            assertTrue(ProviderPreset.hosted("OpenAI").keyRequired, "an unknown id would fall back to the keyless custom preset");
+            assertEquals("gemini", ProviderPreset.hosted("GEMINI").id);
+            assertEquals("openai", ProviderPreset.guessHostedId("https://API.OPENAI.COM/v1"));
+            assertEquals(ProviderPreset.local("ollama").id, ProviderPreset.local("OLLAMA").id);
+        } finally {
+            java.util.Locale.setDefault(before);
+        }
+    }
 }

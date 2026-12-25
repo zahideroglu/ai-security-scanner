@@ -76,10 +76,14 @@ public class AccessOracle {
     // Anchored to SPECIFIC pre-auth endpoints — NOT broad substrings. Earlier bare terms like "public",
     // "version", "language", "locale" matched real object sub-resources (/users/12/public-profile,
     // /orders/9/version, /account/7/language-preferences) and silently dropped them from access testing.
+    // The status-code pages and the health checks are matched as a WHOLE path segment. As bare substrings
+    // "/500" matched every object whose id starts with those digits (/api/accounts/5001/transactions,
+    // /orders/4041) and "/health" matched /healthcare/…: those endpoints were dropped from every
+    // access-control check, silently.
     private static final Pattern BENIGN_PATH = Pattern.compile(
-            "(logout|log-?off|sign-?out|signout|/404|/403|/401|/500|/error|/not-?found|favicon\\.ico|"
+            "(logout|log-?off|sign-?out|signout|/(?:404|403|401|500)(?=$|[/?.])|/error|/not-?found|favicon\\.ico|"
             + "login|captcha|get-?token|refresh-?token|get-?login|logincommunication|"
-            + "warmup|warm-?up|keep-?alive|heartbeat|/ping|/health|"
+            + "warmup|warm-?up|keep-?alive|heartbeat|/ping(?=$|[/?.])|/health(?:z|-?check)?(?=$|[/?.])|"
             + "change-?language|set-?language|change-?culture|set-?culture|getculture|getlanguage|"
             + "register|sign-?up|signup|forgot-?password|reset-?password|resetpassword|/otp|verify-?email|"
             + "/public/|\\.well-known)",
@@ -93,6 +97,11 @@ public class AccessOracle {
     /** An endpoint that ENDS the caller's session. Replaying it under a role destroys that role's session
      *  for everything that runs after it (and for the campaigns sharing the session), so it is never replayed. */
     public boolean isSessionEndingPath(String path) {
+        return endsSession(path);
+    }
+
+    /** The same rule for callers that have no oracle instance (the agent's request guard, target selection). */
+    public static boolean endsSession(String path) {
         return path != null && SESSION_ENDING_PATH.matcher(path).find();
     }
 
@@ -179,10 +188,13 @@ public class AccessOracle {
             // authenticated role exists — this killed the bulk of the unauthenticated-BAC false positives.
             if (v1 < MAX_PER_TYPE && hasAuthedRole && anon != null && anon.verdict == AuthMatrix.Verdict.GRANTED
                     && isProtectedPath(row.path)) {
-                out.add(make(row, "Broken Access Control (Unauthenticated)", "High", 0.85,
+                AuthMatrix.Violation viol = make(row, "Broken Access Control (Unauthenticated)", "High", 0.85,
                         I18n.t("f.ao.v1.ev", anon.status),
                         I18n.t("f.ao.v1.desc", row.method, row.path),
-                        I18n.t("f.ao.v1.rem")));
+                        I18n.t("f.ao.v1.rem"));
+                // The judge must see what the anonymous caller received, not the captured (legitimate) exchange.
+                viol.unauthorizedBody = anon.bodySnippet;
+                out.add(viol);
                 v1++;
             }
 
@@ -194,18 +206,31 @@ public class AccessOracle {
                 if (c != null && c.verdict == AuthMatrix.Verdict.GRANTED) grantedAuthed.add(role);
             }
 
-            // V2: a low-privilege role reaches a privileged path.
-            if (isPrivilegedPath(row.path)) {
+            // V2: a low-privilege role reaches a privileged path. ONE violation per row: two accounts of the same
+            // role (SessionHarvester names the second "customer#2") reaching the same admin route are one bug,
+            // not two findings and two AI calls. The lowest-ranked identity is shown; the others are named.
+            if (v2 < MAX_PER_TYPE && isPrivilegedPath(row.path)) {
+                List<String> low = new ArrayList<>();
+                String shown = null;
                 for (String role : grantedAuthed) {
-                    if (v2 >= MAX_PER_TYPE) break;
-                    if (rank(role) < 3) {
-                        AuthMatrix.Cell c = row.cell(role);
-                        out.add(make(row, "Vertical Privilege Escalation", "High", 0.75,
-                                I18n.t("f.ao.v2.ev", role, rank(role), c.status),
-                                I18n.t("f.ao.v2.desc", row.method, row.path),
-                                I18n.t("f.ao.v2.rem")));
-                        v2++;
-                    }
+                    if (rank(role) >= 3) continue;
+                    low.add(role);
+                    if (shown == null || rank(role) < rank(shown)) shown = role;
+                }
+                if (shown != null) {
+                    AuthMatrix.Cell c = row.cell(shown);
+                    String evidence = low.size() == 1
+                            ? I18n.t("f.ao.v2.ev", shown, rank(shown), c.status)
+                            : I18n.t("f.ao.v2.ev.many", String.join(", ", low), rank(shown), c.status, shown);
+                    AuthMatrix.Violation viol = make(row, "Vertical Privilege Escalation", "High", 0.75,
+                            evidence,
+                            I18n.t("f.ao.v2.desc", row.method, row.path),
+                            I18n.t("f.ao.v2.rem"));
+                    // What the low-privilege role received, plus what an anonymous caller got as the control.
+                    viol.unauthorizedBody = c.bodySnippet;
+                    viol.controlBody = (anon != null ? anon.bodySnippet : null);
+                    out.add(viol);
+                    v2++;
                 }
             }
 

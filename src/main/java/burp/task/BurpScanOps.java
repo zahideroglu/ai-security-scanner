@@ -48,6 +48,16 @@ public final class BurpScanOps implements ScanOps {
         return scans.selectSiteTargets(seed, "both");
     }
 
+    @Override public burp.recon.SessionCrawler.Outcome crawl(IHttpRequestResponse seed,
+                                                             List<MultiSessionTester.UserSession> roles,
+                                                             StageListener l) {
+        return scans.crawlBlocking(seed, roles, sessions, l);
+    }
+
+    @Override public ScanManager.JsOutcome analyzeJavaScript(IHttpRequestResponse seed, StageListener l) {
+        return scans.analyzeJavaScriptBlocking(seed, l);
+    }
+
     @Override public List<Finding> probeAiFrameworks(IHttpRequestResponse seed, StageListener l) {
         return scans.probeAiFrameworks(seed, l);
     }

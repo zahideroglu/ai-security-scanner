@@ -35,6 +35,32 @@ class PlaybookLibraryTest {
     }
 
     @Test
+    void newBundledSkillsShipAndUseTheirTwoSignalRules() {
+        PlaybookLibrary lib = PlaybookLibrary.load(null, null);
+        for (String id : new String[]{"api-security", "cache-deception"}) {
+            Playbook p = lib.byId(id);
+            assertNotNull(p, id);
+            // No when: line — the router's built-in rule needs two signals, which when: (any-of) cannot express.
+            assertTrue(p.when.isEmpty(), id);
+            assertTrue(p.markdown.contains("# PROOF CRITERIA"), id);
+            assertTrue(p.markdown.contains("# STAY IN LANE"), id);
+        }
+    }
+
+    @Test
+    void everyBundledSkillKeepsTheSectionsTheAgentRelies() {
+        PlaybookLibrary lib = PlaybookLibrary.load(null, null);
+        for (Playbook p : lib.all()) {
+            for (String section : new String[]{"# OBJECTIVE", "# EXAMPLE ACTION SEQUENCE", "# PROOF CRITERIA",
+                    "# COMMON FALSE POSITIVES", "# STAY IN LANE"}) {
+                assertTrue(p.markdown.contains(section), p.id + " lacks " + section);
+            }
+            // Each skill rides in the system prompt of every run it is chosen for: keep it compact.
+            assertTrue(p.markdown.length() < 6000, p.id + " is " + p.markdown.length() + " chars");
+        }
+    }
+
+    @Test
     void whenLineIsParsedLowercaseAndSplit() {
         Playbook p = Playbook.parse("x", "---\nid: x\ntitle: X\nwhen: JWT,  Body write\n---\nbody");
         assertEquals(new HashSet<>(Arrays.asList("jwt", "body", "write")), p.when);

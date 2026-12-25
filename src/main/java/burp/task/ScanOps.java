@@ -30,6 +30,18 @@ public interface ScanOps {
     /** The host's endpoints worth testing, from the site map and the proxy history. Sends nothing. */
     List<IHttpRequestResponse> selectTargets(IHttpRequestResponse seed);
 
+    /** Read-only crawl of the target once per identity; what it reaches joins the site map. Null: not run. */
+    default burp.recon.SessionCrawler.Outcome crawl(IHttpRequestResponse seed,
+                                                    List<MultiSessionTester.UserSession> roles, StageListener l) {
+        return null;
+    }
+
+    /**
+     * JS analysis: reads the captured scripts, then at most a few source-map GETs and read-only GETs for API
+     * endpoints the code references; the ones that exist join the site map, so {@link #selectTargets} sees them.
+     */
+    ScanManager.JsOutcome analyzeJavaScript(IHttpRequestResponse seed, StageListener l);
+
     /** AI-application framework fingerprint: plain GETs, once per host. */
     List<Finding> probeAiFrameworks(IHttpRequestResponse seed, StageListener l);
 

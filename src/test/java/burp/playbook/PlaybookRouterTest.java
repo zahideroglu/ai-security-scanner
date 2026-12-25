@@ -113,4 +113,63 @@ class PlaybookRouterTest {
         assertEquals("ssrf", kept.get(0).id);
         assertNull(PlaybookRouter.dropStateChanging(null));
     }
+
+    // ----- api-security / cache-deception (two-signal rules)
+
+    @Test
+    void apiSignalComesFromPathOrJsonTypes() {
+        assertTrue(signals("GET", "/api/users/me", null, null, "").contains(PlaybookRouter.SIG_API));
+        assertTrue(signals("GET", "/shop/v2/orders", null, null, "").contains(PlaybookRouter.SIG_API));
+        assertTrue(signals("GET", "/rest", null, null, "").contains(PlaybookRouter.SIG_API));
+        assertTrue(signals("GET", "/x", Arrays.asList("GET /x HTTP/1.1", "Accept: application/json"), null, "")
+                .contains(PlaybookRouter.SIG_API));
+        assertTrue(signals("POST", "/x", Arrays.asList("POST /x HTTP/1.1", "Content-Type: application/json"),
+                null, "{}").contains(PlaybookRouter.SIG_API));
+        // Look-alikes are not APIs.
+        assertFalse(signals("GET", "/apidocs/intro", null, null, "").contains(PlaybookRouter.SIG_API));
+        assertFalse(signals("GET", "/video/v12345", null, null, "").contains(PlaybookRouter.SIG_API));
+        assertFalse(signals("GET", "/index.html", Arrays.asList("GET / HTTP/1.1", "Accept: text/html"), null, "")
+                .contains(PlaybookRouter.SIG_API));
+    }
+
+    @Test
+    void cacheSignalComesOnlyFromCacheOrCdnResponseHeaders() {
+        for (String h : new String[]{"X-Cache: HIT", "CF-Cache-Status: DYNAMIC", "Age: 12", "Via: 1.1 varnish",
+                "Via: 1.1 abc.cloudfront.net (CloudFront)", "Server: cloudflare", "X-Served-By: cache-fra1"}) {
+            assertTrue(PlaybookRouter.isCached(Arrays.asList("HTTP/1.1 200 OK", h)), h);
+        }
+        assertFalse(PlaybookRouter.isCached(null));
+        assertFalse(PlaybookRouter.isCached(Arrays.asList("HTTP/1.1 200 OK", "Server: nginx",
+                "Cache-Control: no-store", "Via: 1.1 internal-proxy")));
+        Set<String> s = PlaybookRouter.computeSignals("GET", "/account", null, null, "", "",
+                Arrays.asList("HTTP/1.1 200 OK", "X-Cache: MISS"));
+        assertTrue(s.contains(PlaybookRouter.SIG_CACHE));
+        // The request's own headers never decide it.
+        assertFalse(signals("GET", "/account", Arrays.asList("GET /account HTTP/1.1", "X-Cache: HIT"), null, "")
+                .contains(PlaybookRouter.SIG_CACHE));
+    }
+
+    @Test
+    void apiSecurityNeedsAnApiCallWithCredentials() {
+        Playbook api = skill("api-security", null);
+        assertTrue(PlaybookRouter.matches(api, set(PlaybookRouter.SIG_API, PlaybookRouter.SIG_AUTH)));
+        assertFalse(PlaybookRouter.matches(api, set(PlaybookRouter.SIG_API)));
+        assertFalse(PlaybookRouter.matches(api, set(PlaybookRouter.SIG_AUTH)));
+    }
+
+    @Test
+    void cacheDeceptionNeedsACachedAuthenticatedRead() {
+        Playbook wcd = skill("cache-deception", null);
+        assertTrue(PlaybookRouter.matches(wcd, set(PlaybookRouter.SIG_CACHE, PlaybookRouter.SIG_AUTH)));
+        assertFalse(PlaybookRouter.matches(wcd, set(PlaybookRouter.SIG_CACHE)));
+        assertFalse(PlaybookRouter.matches(wcd, set(PlaybookRouter.SIG_AUTH)));
+        assertFalse(PlaybookRouter.matches(wcd,
+                set(PlaybookRouter.SIG_CACHE, PlaybookRouter.SIG_AUTH, PlaybookRouter.SIG_WRITE)));
+        // Reads only, so it survives a read-only run.
+        assertFalse(PlaybookRouter.needsStateChange(wcd));
+    }
+
+    private static Set<String> set(String... sigs) {
+        return new HashSet<>(Arrays.asList(sigs));
+    }
 }

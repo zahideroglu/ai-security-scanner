@@ -215,6 +215,7 @@ public class ChainBolaTester {
             f.setHttpResponse(manipBody);
             if (!negBody.isEmpty()) f.setControlResponse(negBody);
             f.setOracleVerdict(Finding.OracleVerdict.CONFIRMED);
+            f.markDeterministicProof(); // foreign owner tokens absent from B's own view and the control
             note(f, "Zincir: '" + producerEp + "' ucundan üretilen " + c.name + "=" + p.value
                     + " değeri, '" + consumerEp + "' ucuna '" + b.roleName
                     + "' kimliğiyle enjekte edildi; başka sahibin verisi döndü (" + sample(foreign) + ").");

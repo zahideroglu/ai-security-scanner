@@ -36,10 +36,11 @@ public class DetectionPanel extends JPanel {
     private final JButton closeAllBtn = new JButton("Tümünü Kapat");
     private int counter = 0;
 
-    // Launcher actions (wired by BurpExtender). This panel is the unified "Scanner" tab:
-    // a launcher toolbar on top + the live active-scan run list below. Every launched scan
-    // (full-auto, single-request, whole-domain) becomes a run in this same list.
+    // Launcher actions (wired by BurpExtender). A launcher toolbar on top + the live run list below.
+    // Every scan that is not a task (single-request, whole-domain, the background hunter's and the
+    // copilot's runs) becomes a run in this list.
     private Runnable onScanEverything;
+    private JButton everythingBtn;
     private Runnable onScanThisRequest;
     private Runnable onScanDomain;
 
@@ -113,13 +114,16 @@ public class DetectionPanel extends JPanel {
         this.onScanEverything = everything;
         this.onScanThisRequest = thisRequest;
         this.onScanDomain = domain;
+        // A whole-application scan is started from the task screen; without an action there is no button.
+        everythingBtn.setVisible(everything != null);
     }
 
     private JComponent buildLauncher() {
         JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
         bar.setOpaque(false);
-        bar.add(launcherButton("scan.launch.everything", new Color(156, 39, 176), "scan.launch.everything.tip",
-                () -> { if (onScanEverything != null) onScanEverything.run(); }));
+        everythingBtn = launcherButton("scan.launch.everything", new Color(156, 39, 176), "scan.launch.everything.tip",
+                () -> { if (onScanEverything != null) onScanEverything.run(); });
+        bar.add(everythingBtn);
         bar.add(launcherButton("scan.launch.thisreq", new Color(33, 150, 243), "scan.launch.thisreq.tip",
                 () -> { if (onScanThisRequest != null) onScanThisRequest.run(); }));
         bar.add(launcherButton("scan.launch.domain", new Color(67, 160, 71), "scan.launch.domain.tip",

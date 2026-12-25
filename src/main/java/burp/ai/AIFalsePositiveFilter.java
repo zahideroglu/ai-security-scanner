@@ -4,6 +4,7 @@ import burp.*;
 import burp.authz.OwnershipOracle;
 import org.json.*;
 import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -76,12 +77,14 @@ public class AIFalsePositiveFilter {
             messages.add(new AiApiClient.Message("system", getSystemPrompt()));
             messages.add(new AiApiClient.Message("user", prompt));
 
-            JSONObject aiResponse = aiClient.chatCompletion(messages);
+            JSONObject aiResponse = ask(messages);
 
             // Parse AI response
             ValidationResult result = parseAIResponse(aiResponse);
 
-            if (result.isValidVulnerability) {
+            if (result.verificationUnavailable) {
+                stdout.println("[!] AI verdict unusable — finding left for manual review: " + result.reasoning);
+            } else if (result.isValidVulnerability) {
                 stdout.println("[+] AI confirmed vulnerability (confidence: " +
                              String.format("%.2f", result.confidence * 100) + "%)");
             } else {
@@ -151,11 +154,15 @@ public class AIFalsePositiveFilter {
     private ValidationResult verifyFindingLensed(Finding finding, IHttpRequestResponse baseRequest,
                                                  ContextInfo context, String localKbContext, String lens) {
         try {
-            String prompt = buildVerificationPrompt(finding, baseRequest, baseRequest, context, localKbContext);
+            // No separate test exchange is available here: what the test received is the finding's own evidence
+            // response (and its control), which buildVerificationPrompt shows from the finding — the same prompt
+            // the single-judge path builds. Passing the baseline again as the "test" showed the baseline twice,
+            // labelled the second copy as the test response and reported a zero status/length difference.
+            String prompt = buildVerificationPrompt(finding, baseRequest, null, context, localKbContext);
             List<AiApiClient.Message> messages = new ArrayList<>();
             messages.add(new AiApiClient.Message("system", getSystemPrompt() + "\n\nVERIFIER LENS: " + lens));
             messages.add(new AiApiClient.Message("user", prompt));
-            return parseAIResponse(aiClient.chatCompletion(messages));
+            return parseAIResponse(ask(messages));
         } catch (Exception e) {
             ValidationResult r = new ValidationResult();
             r.isValidVulnerability = true; r.confidence = 0.0; r.needsManualReview = true;
@@ -179,14 +186,22 @@ public class AIFalsePositiveFilter {
     public ValidationResult judgeAccessControl(String findingType, String manipulation,
                                                String baselineBody, String manipulatedBody,
                                                String negativeControlBody, ContextInfo context) {
+        return judgeAccessControlLensed(findingType, manipulation, null, baselineBody, manipulatedBody,
+                negativeControlBody, context);
+    }
+
+    /** The lens is kept apart from {@code manipulation} so capping the (target-derived) manipulation text never cuts it. */
+    private ValidationResult judgeAccessControlLensed(String findingType, String manipulation, String lens,
+                                                      String baselineBody, String manipulatedBody,
+                                                      String negativeControlBody, ContextInfo context) {
         try {
             stdout.println("[*] AI access-control (BOLA/IDOR) judgment: " + findingType);
             List<AiApiClient.Message> messages = new ArrayList<>();
             messages.add(new AiApiClient.Message("system", getAccessSystemPrompt()));
             messages.add(new AiApiClient.Message("user",
-                    buildAccessControlPrompt(findingType, manipulation, baselineBody, manipulatedBody,
+                    buildAccessControlPrompt(findingType, manipulation, lens, baselineBody, manipulatedBody,
                             negativeControlBody, context)));
-            JSONObject aiResponse = aiClient.chatCompletion(messages);
+            JSONObject aiResponse = ask(messages);
             return parseAIResponse(aiResponse);
         } catch (Exception e) {
             stderr.println("[!] AI access judgment error: " + e.getMessage());
@@ -247,9 +262,8 @@ public class AIFalsePositiveFilter {
         String exploit = "Medium";
         StringBuilder reasons = new StringBuilder();
         for (int i = 0; i < votes; i++) {
-            String lensed = (manipulation == null ? "" : manipulation) + "\n\nVERIFIER LENS: " + AC_LENSES[i];
-            ValidationResult r = judgeAccessControl(findingType, lensed, baselineBody, manipulatedBody,
-                    negativeControlBody, context);
+            ValidationResult r = judgeAccessControlLensed(findingType, manipulation, AC_LENSES[i], baselineBody,
+                    manipulatedBody, negativeControlBody, context);
             if (r.verificationUnavailable) unavail++;
             if (r.isValidVulnerability) yes++;
             confSum += r.confidence;
@@ -396,7 +410,7 @@ public class AIFalsePositiveFilter {
              + "Always respond in STRICT, MINIFIED JSON only — no markdown, no code fences, no prose.";
     }
 
-    private String buildAccessControlPrompt(String findingType, String manipulation,
+    private String buildAccessControlPrompt(String findingType, String manipulation, String lens,
                                             String baselineBody, String manipulatedBody,
                                             String negativeControlBody, ContextInfo context) {
         StringBuilder p = new StringBuilder();
@@ -406,16 +420,21 @@ public class AIFalsePositiveFilter {
             p.append("Technology: ").append(context.getTechnology())
              .append(" | Framework: ").append(context.getFramework()).append("\n");
         }
-        p.append("Manipulation performed: ").append(manipulation == null ? "(n/a)" : manipulation).append("\n\n");
+        // The manipulation text is the finding's evidence (target-derived, may hold raw headers): own line so
+        // line-anchored header masking applies, capped like evidence.
+        p.append("Manipulation performed:\n")
+         .append(manipulation == null ? "(n/a)" : excerpt(manipulation, EVIDENCE_CHARS)).append("\n");
+        if (lens != null) p.append("\nVERIFIER LENS: ").append(lens).append("\n");
+        p.append("\n");
         p.append("ORACLE (expected-safe): the SAME request under a DIFFERENT id/identity MUST be denied "
                 + "(401/403/404) or return ONLY the caller's own data. A 200 that returns ANOTHER owner's "
                 + "object is the finding.\n\n");
-        p.append("=== RESPONSE A (legitimate owner / baseline) ===\n").append(trunc(baselineBody, 1800)).append("\n\n");
+        p.append("=== RESPONSE A (legitimate owner / baseline) ===\n").append(excerpt(baselineBody, 1800)).append("\n\n");
         p.append("=== RESPONSE B (after tampering: other id / other identity) ===\n")
-         .append(trunc(manipulatedBody, 1800)).append("\n\n");
+         .append(excerpt(manipulatedBody, 1800)).append("\n\n");
         if (negativeControlBody != null && !negativeControlBody.isEmpty()) {
             p.append("=== NEGATIVE CONTROL (definitely-invalid id / unauth) ===\n")
-             .append(trunc(negativeControlBody, 1800)).append("\n\n");
+             .append(excerpt(negativeControlBody, 1800)).append("\n\n");
             p.append("If RESPONSE B is essentially the same as this NEGATIVE CONTROL, the endpoint ignores the "
                     + "identifier → set isValidVulnerability=false.\n\n");
         }
@@ -436,8 +455,55 @@ public class AIFalsePositiveFilter {
 
     private String trunc(String s, int n) {
         if (s == null || s.isEmpty()) return "(empty)";
-        return s.length() <= n ? s : s.substring(0, n) + "…[truncated]";
+        return s.length() <= n ? s : s.substring(0, n) + TRUNC_MARK;
     }
+
+    static final String TRUNC_MARK = "…[truncated]";
+    /** Caps for text that used to enter the prompt unbounded. Existing excerpt caps (1800/1200/1200/500) unchanged. */
+    static final int EVIDENCE_CHARS = 1200;
+    static final int DESCRIPTION_CHARS = 600;
+    static final int KB_CONTEXT_CHARS = 1500;
+
+    /**
+     * HTTP text from the target on its way into a prompt: credentials masked FIRST (so a secret split by the cut
+     * is still recognised), then cut by characters with the marker. Owner-identity data (e-mail, IBAN, account /
+     * customer numbers) is left alone — {@link Redactor} only masks credential headers, JWTs and secret-named
+     * fields — because the judge needs it to tell one owner from another.
+     */
+    private String excerpt(String s, int n) {
+        return trunc(Redactor.redactHttp(s), n);
+    }
+
+    /**
+     * Response body of a raw HTTP message: decoded as UTF-8 (the charset the other bodies in these prompts are
+     * decoded with — ScanManager.bodyOf, the agent's saved exchanges), redacted and cut by characters.
+     * Only a bounded window of bytes is decoded.
+     */
+    private String bodyExcerpt(byte[] raw, int bodyOffset, int n) {
+        if (raw == null || bodyOffset < 0 || bodyOffset >= raw.length) return "(empty)";
+        int len = Math.min(raw.length - bodyOffset, n * 4 + 4);
+        return excerpt(new String(raw, bodyOffset, len, StandardCharsets.UTF_8), n);
+    }
+
+    /**
+     * The single exit to the model for every judge in this class. Masks credentials in every message for EVERY
+     * provider (local, gateway, hosted) — AiApiClient only masks for hosted presets with the setting on.
+     */
+    private JSONObject ask(List<AiApiClient.Message> messages) throws Exception {
+        List<AiApiClient.Message> out = new ArrayList<>(messages.size());
+        for (AiApiClient.Message m : messages) {
+            out.add(new AiApiClient.Message(m.getRole(), Redactor.redactHttp(m.getContent())));
+        }
+        return aiClient.chatCompletion(out, JUDGE_TEMPERATURE, JUDGE_MAX_TOKENS);
+    }
+
+    /**
+     * A verdict must be repeatable: at the client's default temperature (0.3) a local model was seen to answer
+     * the same evidence "false positive" in one run and "confirmed" in the next, each at 0.95 confidence. The
+     * three consensus lenses differ by their prompt, not by sampling, so nothing here needs randomness.
+     */
+    static final double JUDGE_TEMPERATURE = 0.0;
+    static final int JUDGE_MAX_TOKENS = 2000;
 
     /**
      * Concrete, per-type false-positive checklist injected into the verification prompt. These encode the
@@ -512,7 +578,7 @@ public class AIFalsePositiveFilter {
 
         if (localKbContext != null && !localKbContext.trim().isEmpty()) {
             prompt.append("\n=== LOCAL KB CONTEXT ===\n");
-            prompt.append(localKbContext.trim()).append("\n");
+            prompt.append(trunc(localKbContext.trim(), KB_CONTEXT_CHARS)).append("\n");
         }
 
         // Finding details
@@ -520,21 +586,21 @@ public class AIFalsePositiveFilter {
         prompt.append("Type: ").append(finding.getType()).append("\n");
         prompt.append("Severity: ").append(finding.getSeverity()).append("\n");
         prompt.append("Confidence: ").append(finding.getConfidence()).append("\n");
-        prompt.append("Description: ").append(finding.getDescription()).append("\n");
+        prompt.append("Description: ").append(excerpt(finding.getDescription(), DESCRIPTION_CHARS)).append("\n");
 
         if (finding.getEvidence() != null && !finding.getEvidence().isEmpty()) {
-            prompt.append("\nEvidence:\n").append(finding.getEvidence()).append("\n");
+            prompt.append("\nEvidence:\n").append(excerpt(finding.getEvidence(), EVIDENCE_CHARS)).append("\n");
         }
 
         // The ACTUAL response the detector fired on (the probe/manipulated response). Without this the
         // AI only sees the baseline and rubber-stamps reflections/block pages. This is the evidence to judge.
         if (finding.getHttpResponse() != null && !finding.getHttpResponse().isEmpty()) {
             prompt.append("\n=== EVIDENCE RESPONSE (the response that triggered this finding) ===\n")
-                  .append(trunc(finding.getHttpResponse(), 1800)).append("\n");
+                  .append(excerpt(finding.getHttpResponse(), 1800)).append("\n");
         }
         if (finding.getControlResponse() != null && !finding.getControlResponse().isEmpty()) {
             prompt.append("\n=== NEGATIVE-CONTROL RESPONSE (invalid id / unauth) ===\n")
-                  .append(trunc(finding.getControlResponse(), 1200))
+                  .append(excerpt(finding.getControlResponse(), 1200))
                   .append("\nIf the evidence response is essentially the same as this control, it is NOT a vulnerability.\n");
         }
         prompt.append("\n").append(typeSpecificFpChecklist(finding.getType())).append("\n");
@@ -543,7 +609,7 @@ public class AIFalsePositiveFilter {
         if (baseRequest != null) {
             IRequestInfo baseReqInfo = helpers.analyzeRequest(baseRequest);
             prompt.append("\n=== BASELINE REQUEST ===\n");
-            prompt.append("URL: ").append(baseReqInfo.getUrl().toString()).append("\n");
+            prompt.append("URL: ").append(Redactor.redactHttp(baseReqInfo.getUrl().toString())).append("\n");
             prompt.append("Method: ").append(baseReqInfo.getMethod()).append("\n");
 
             if (baseRequest.getResponse() != null) {
@@ -554,8 +620,7 @@ public class AIFalsePositiveFilter {
                 // Response body excerpt
                 int bodyOffset = baseRespInfo.getBodyOffset();
                 if (bodyOffset < baseRequest.getResponse().length) {
-                    String body = new String(baseRequest.getResponse(), bodyOffset,
-                        Math.min(1200, baseRequest.getResponse().length - bodyOffset));
+                    String body = bodyExcerpt(baseRequest.getResponse(), bodyOffset, 1200);
                     prompt.append("\nBaseline Response Body (excerpt):\n").append(body).append("\n");
                 }
             }
@@ -565,7 +630,7 @@ public class AIFalsePositiveFilter {
         if (testRequest != null) {
             IRequestInfo testReqInfo = helpers.analyzeRequest(testRequest);
             prompt.append("\n=== TEST REQUEST (with payload) ===\n");
-            prompt.append("URL: ").append(testReqInfo.getUrl().toString()).append("\n");
+            prompt.append("URL: ").append(Redactor.redactHttp(testReqInfo.getUrl().toString())).append("\n");
             prompt.append("Method: ").append(testReqInfo.getMethod()).append("\n");
 
             if (testRequest.getResponse() != null) {
@@ -576,8 +641,7 @@ public class AIFalsePositiveFilter {
                 // Response body excerpt
                 int bodyOffset = testRespInfo.getBodyOffset();
                 if (bodyOffset < testRequest.getResponse().length) {
-                    String body = new String(testRequest.getResponse(), bodyOffset,
-                        Math.min(500, testRequest.getResponse().length - bodyOffset));
+                    String body = bodyExcerpt(testRequest.getResponse(), bodyOffset, 500);
                     prompt.append("\nTest Response Body (excerpt):\n").append(body).append("\n");
                 }
 
@@ -645,64 +709,77 @@ public class AIFalsePositiveFilter {
     }
 
     /**
-     * Parse AI response
+     * Read the model's verdict — strictly. The reply is model output over attacker-controlled response bodies, so
+     * a verdict counts ONLY when the reply carries exactly ONE JSON object of its own whose top-level
+     * {@code isValidVulnerability} is a real JSON boolean. "Of its own" = not inside a fenced code block (unless
+     * the whole reply is that one block), an inline code span, a blockquote line, a {@code <think>} block, or
+     * directly after a quote character. Anything else — no such object, several, a missing / non-boolean verdict
+     * ("maybe", "true" as a string, 1, null), legacy {@code res}/{@code is_vulnerable} shapes — is
+     * {@code verificationUnavailable} + {@code needsManualReview}: neither CONFIRMED nor FALSE POSITIVE.
+     * There is no loose text salvage: a {@code "vulnerable": true} quoted from the target can never supply it.
+     *
+     * <p>An unavailable result keeps {@code isValidVulnerability=true}: that is the convention every
+     * fail-closed path here uses, and the consensus vote subtracts unavailable lenses from the "yes" count on
+     * that basis (so an unavailable lens is never a vote either way).
      */
     ValidationResult parseAIResponse(JSONObject aiResponse) {
-        ValidationResult result = new ValidationResult();
-
         String content = extractContent(aiResponse);
         if (content == null || content.trim().isEmpty()) {
-            result.isValidVulnerability = true; result.confidence = 0.0;
-            result.needsManualReview = true; result.verificationUnavailable = true;
-            result.reasoning = "AI response empty/unreadable";
-            return result;
+            return unavailable("AI response empty/unreadable");
+        }
+        if (content.length() > MAX_REPLY_CHARS) {
+            return unavailable("AI response too long to read safely");
+        }
+        List<JSONObject> verdicts = verdictObjects(content);
+        if (verdicts.isEmpty()) {
+            return unavailable("AI response carried no verdict object of its own (isValidVulnerability)");
+        }
+        if (verdicts.size() > 1) {
+            return unavailable("AI response carried " + verdicts.size() + " verdict objects — ambiguous");
+        }
+        JSONObject analysis = verdicts.get(0);
+        Object verdict = analysis.opt("isValidVulnerability");
+        if (!(verdict instanceof Boolean)) {
+            return unavailable("AI verdict isValidVulnerability is not a JSON boolean");
         }
 
-        // Strip markdown code fences (```json … ```) so a fenced verdict still parses.
-        String cleaned = stripFences(content);
-
-        // Primary: parse the outermost {…} as JSON.
-        int jsonStart = cleaned.indexOf('{');
-        int jsonEnd = cleaned.lastIndexOf('}') + 1;
-        if (jsonStart >= 0 && jsonEnd > jsonStart) {
-            try {
-                JSONObject analysis = new JSONObject(cleaned.substring(jsonStart, jsonEnd));
-                // A JSON object without any verdict member is NOT a verdict — e.g. the model wrote prose and
-                // quoted {"error":"denied"} from the response. It used to be read as "valid vulnerability"
-                // (every default was true). Leave it to the salvage / fail-closed path below.
-                if (!analysis.has("isValidVulnerability") && !analysis.has("is_vulnerable") && !analysis.has("res")) {
-                    throw new IllegalStateException("no verdict member");
-                }
-                // Prefer our schema; fall back to the AutorizePro-style {"res":"true|false|unknown"} contract.
-                result.isValidVulnerability = analysis.has("isValidVulnerability")
-                        ? analysis.optBoolean("isValidVulnerability", true)
-                        : (analysis.has("is_vulnerable")
-                            ? analysis.optBoolean("is_vulnerable", true)
-                            : parseResFlag(analysis, true));
-                result.confidence = clamp01(analysis.optDouble("confidence", 0.5));
-                result.exploitability = analysis.optString("exploitability", "Unknown");
-                result.reasoning = analysis.optString("reasoning", analysis.optString("reason", "No reasoning provided"));
-                result.needsManualReview = analysis.optBoolean("needsManualReview", false);
-                if ("unknown".equalsIgnoreCase(analysis.optString("res", ""))) result.needsManualReview = true;
-                if (analysis.has("recommendations")) {
-                    JSONArray recsArray = analysis.getJSONArray("recommendations");
-                    for (int i = 0; i < recsArray.length(); i++) result.recommendations.add(recsArray.getString(i));
-                }
-                return result;
-            } catch (Exception ignore) {
-                // malformed JSON (prose after the object, a stray brace, truncation) → try field salvage
+        ValidationResult result = new ValidationResult();
+        result.isValidVulnerability = (Boolean) verdict;
+        result.confidence = confidenceOf(analysis.opt("confidence"));
+        // Everything below is informational and stays tolerant.
+        result.exploitability = analysis.optString("exploitability", "Unknown");
+        result.reasoning = analysis.optString("reasoning", analysis.optString("reason", "No reasoning provided"));
+        result.needsManualReview = analysis.optBoolean("needsManualReview", false);
+        JSONArray recs = analysis.optJSONArray("recommendations");
+        if (recs != null) {
+            for (int i = 0; i < recs.length(); i++) {
+                String r = recs.optString(i, null);
+                if (r != null && !r.isEmpty()) result.recommendations.add(r);
             }
         }
-
-        // Salvage: pull the individual fields with regexes even when the JSON is malformed / prose-wrapped.
-        ValidationResult salvaged = salvage(cleaned);
-        if (salvaged != null) return salvaged;
-
-        // Nothing usable → fail-closed (keep the finding, mark unverified so the caller downgrades).
-        result.isValidVulnerability = true; result.confidence = 0.0;
-        result.needsManualReview = true; result.verificationUnavailable = true;
-        result.reasoning = "AI response format error";
         return result;
+    }
+
+    private static final int MAX_REPLY_CHARS = 200_000;
+
+    private static ValidationResult unavailable(String why) {
+        ValidationResult r = new ValidationResult();
+        r.isValidVulnerability = true; // fail-closed convention: no hard delete; callers check verificationUnavailable first
+        r.confidence = 0.0;
+        r.needsManualReview = true;
+        r.verificationUnavailable = true;
+        r.reasoning = why;
+        return r;
+    }
+
+    /** A number in 0–1, or 0–100 folded to 0–1; anything else (missing, string, negative, >100, NaN) → 0. */
+    static double confidenceOf(Object v) {
+        if (!(v instanceof Number)) return 0.0;
+        double d = ((Number) v).doubleValue();
+        if (Double.isNaN(d) || Double.isInfinite(d) || d < 0) return 0.0;
+        if (d <= 1.0) return d;
+        if (d <= 100.0) return d / 100.0;
+        return 0.0;
     }
 
     /** Pull the assistant message text out of the completion, tolerant of OpenAI/Ollama/text shapes. */
@@ -716,57 +793,97 @@ public class AIFalsePositiveFilter {
         return null;
     }
 
-    private static final Pattern FENCE = Pattern.compile("```(?:json)?\\s*(.*?)\\s*```",
+    /** The whole reply is ONE fenced block (```json … ```): its content is the model's own text. */
+    private static final Pattern WHOLE_FENCE = Pattern.compile("^```[A-Za-z0-9_-]*[ \\t]*\\r?\\n?(.*?)\\s*```$",
+            Pattern.DOTALL);
+    private static final Pattern THINK = Pattern.compile("<think>.*?(?:</think>|\\z)",
             Pattern.DOTALL | Pattern.CASE_INSENSITIVE);
 
-    private String stripFences(String s) {
-        if (s == null) return null;
-        Matcher m = FENCE.matcher(s.trim());
-        return m.find() ? m.group(1).trim() : s.trim();
-    }
-
-    /** Map the AutorizePro-style {"res":"true|false|unknown|bypassed|enforced"} verdict to our boolean. */
-    private boolean parseResFlag(JSONObject a, boolean dflt) {
-        String res = a.optString("res", null);
-        if (res == null) return dflt;
-        res = res.trim().toLowerCase(java.util.Locale.ROOT);
-        return res.equals("true") || res.equals("yes") || res.equals("bypassed") || res.equals("vulnerable");
-    }
-
-    private static final Pattern SALV_FLAG = Pattern.compile(
-            "\"?(?:isvalidvulnerability|is_vulnerable|res|vulnerable)\"?\\s*[:=]\\s*\"?"
-            + "(true|false|yes|no|unknown|bypassed|enforced)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern SALV_CONF = Pattern.compile(
-            "\"?confidence\"?\\s*[:=]\\s*([0-9]*\\.?[0-9]+)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern SALV_REASON = Pattern.compile(
-            "\"?reason(?:ing)?\"?\\s*[:=]\\s*\"([^\"]{0,300})", Pattern.CASE_INSENSITIVE);
-
-    /** Regex field-salvage for when the model wrapped/broke the JSON. Returns null if no verdict flag found. */
-    private ValidationResult salvage(String content) {
-        try {
-            Matcher mf = SALV_FLAG.matcher(content);
-            if (!mf.find()) return null;
-            String v = mf.group(1).toLowerCase(java.util.Locale.ROOT);
-            ValidationResult r = new ValidationResult();
-            boolean notVuln = v.equals("false") || v.equals("no") || v.equals("enforced") || v.equals("unknown");
-            r.isValidVulnerability = !notVuln;
-            if (v.equals("unknown")) r.needsManualReview = true; // model itself was unsure
-            Matcher mc = SALV_CONF.matcher(content);
-            r.confidence = mc.find() ? clamp01(Double.parseDouble(mc.group(1))) : 0.5;
-            Matcher mr = SALV_REASON.matcher(content);
-            r.reasoning = mr.find() ? mr.group(1) : "salvaged from malformed AI JSON";
-            r.exploitability = "Unknown";
-            return r;
-        } catch (Exception e) {
-            return null;
+    /** Top-level JSON objects of the model's own (outside quoted regions) that carry an isValidVulnerability member. */
+    static List<JSONObject> verdictObjects(String content) {
+        String s = content.trim();
+        Matcher whole = WHOLE_FENCE.matcher(s);
+        if (whole.matches() && !whole.group(1).contains("```")) s = whole.group(1).trim();
+        boolean[] quoted = quotedRegions(s);
+        List<JSONObject> out = new ArrayList<>();
+        int i = 0;
+        while (i < s.length()) {
+            if (s.charAt(i) != '{' || quoted[i] || precededByQuote(s, i)) { i++; continue; }
+            int end = matchingBrace(s, i);
+            if (end < 0) { i++; continue; }
+            JSONObject o = null;
+            try { o = new JSONObject(s.substring(i, end + 1)); } catch (Exception ignore) { /* not JSON */ }
+            if (o == null) { i++; continue; }
+            if (o.has("isValidVulnerability")) out.add(o);
+            i = end + 1; // nested objects belong to this one; never read them as separate verdicts
         }
+        return out;
     }
 
-    private double clamp01(double d) {
-        if (Double.isNaN(d)) return 0.0;
-        // some models emit 0–100 confidence; fold it back into 0–1 before clamping.
-        if (d > 1.0 && d <= 100.0) d = d / 100.0;
-        return d < 0 ? 0 : (d > 1 ? 1 : d);
+    /** Marks fenced blocks, inline code spans, blockquote lines and think blocks — text the model is quoting. */
+    private static boolean[] quotedRegions(String s) {
+        int n = s.length();
+        boolean[] q = new boolean[n];
+        Matcher t = THINK.matcher(s);
+        while (t.find()) mark(q, t.start(), t.end());
+        int i = 0;
+        while (i < n) { // fenced blocks (an unterminated fence runs to the end)
+            int open = s.indexOf("```", i);
+            if (open < 0) break;
+            int close = s.indexOf("```", open + 3);
+            int stop = close < 0 ? n : close + 3;
+            mark(q, open, stop);
+            i = stop;
+        }
+        for (i = 0; i < n; i++) { // inline `code` spans on one line
+            if (q[i] || s.charAt(i) != '`') continue;
+            int j = i + 1;
+            while (j < n && s.charAt(j) != '`' && s.charAt(j) != '\n') j++;
+            if (j < n && s.charAt(j) == '`') { mark(q, i, j + 1); i = j; }
+        }
+        int lineStart = 0;
+        while (lineStart < n) { // "> quoted" lines
+            int lineEnd = s.indexOf('\n', lineStart);
+            if (lineEnd < 0) lineEnd = n;
+            int k = lineStart;
+            while (k < lineEnd && (s.charAt(k) == ' ' || s.charAt(k) == '\t')) k++;
+            if (k < lineEnd && s.charAt(k) == '>') mark(q, lineStart, lineEnd);
+            lineStart = lineEnd + 1;
+        }
+        return q;
+    }
+
+    private static void mark(boolean[] q, int from, int to) {
+        for (int k = Math.max(0, from); k < Math.min(q.length, to); k++) q[k] = true;
+    }
+
+    /** An object written right after a quote character is a quotation, not the model's verdict. */
+    private static boolean precededByQuote(String s, int i) {
+        int k = i - 1;
+        while (k >= 0 && (s.charAt(k) == ' ' || s.charAt(k) == '\t')) k--;
+        if (k < 0) return false;
+        char c = s.charAt(k);
+        return c == '"' || c == '\'' || c == '“' || c == '”' || c == '‘' || c == '’'
+                || c == '«' || c == '»';
+    }
+
+    /** Index of the brace closing the object that opens at {@code open}, string-aware; -1 if unbalanced. */
+    private static int matchingBrace(String s, int open) {
+        int depth = 0;
+        boolean inStr = false, esc = false;
+        for (int j = open; j < s.length(); j++) {
+            char ch = s.charAt(j);
+            if (inStr) {
+                if (esc) esc = false;
+                else if (ch == '\\') esc = true;
+                else if (ch == '"') inStr = false;
+                continue;
+            }
+            if (ch == '"') inStr = true;
+            else if (ch == '{') depth++;
+            else if (ch == '}' && --depth == 0) return j;
+        }
+        return -1;
     }
 
     /**

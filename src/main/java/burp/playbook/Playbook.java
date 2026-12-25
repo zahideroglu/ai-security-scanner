@@ -19,7 +19,7 @@ public class Playbook {
     public final String markdown;        // body (after front-matter) = the agent's strategy doc
     /**
      * When the skill is worth running, from the front-matter {@code when:} line: request signals such as
-     * {@code jwt, id, body, econ, write, url-param, graphql, multipart, oauth} or {@code any}. Empty means
+     * {@code jwt, id, body, econ, write, url-param, graphql, multipart, oauth, auth, api, cache} or {@code any}. Empty means
      * "not declared": bundled skills then use their built-in rule, a user skill runs on every endpoint.
      * Lower-case, in the order written.
      */

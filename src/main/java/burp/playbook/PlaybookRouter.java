@@ -94,6 +94,8 @@ public class PlaybookRouter {
             case "graphql":             return 8;
             case "file-upload":         return 9;
             case "race-condition":      return 10;
+            case "api-security":        return 11;
+            case "cache-deception":     return 12;
             default:                    return 50; // custom playbooks last
         }
     }
@@ -166,6 +168,9 @@ public class PlaybookRouter {
             case "oauth":               return s.contains(SIG_OAUTH);
             case "file-upload":         return s.contains(SIG_MULTIPART);
             case "race-condition":      return s.contains(SIG_WRITE);
+            // Both need TWO signals, which a when: line (any-of) cannot say.
+            case "api-security":        return s.contains(SIG_API) && s.contains(SIG_AUTH);
+            case "cache-deception":     return s.contains(SIG_CACHE) && s.contains(SIG_AUTH) && !s.contains(SIG_WRITE);
             default:                    return true;                  // user skills without when: every endpoint
         }
     }
@@ -194,6 +199,19 @@ public class PlaybookRouter {
     public static final String SIG_GRAPHQL = "graphql";
     public static final String SIG_MULTIPART = "multipart";
     public static final String SIG_OAUTH = "oauth";
+    /** An API call: an /api/, /rest/ or /vN/ path segment, or a JSON request/Accept type. */
+    public static final String SIG_API = "api";
+    /** The captured RESPONSE came through a cache or CDN (X-Cache, CF-Cache-Status, Age, Via: varnish …). */
+    public static final String SIG_CACHE = "cache";
+
+    private static final java.util.regex.Pattern API_PATH = java.util.regex.Pattern.compile(
+            "(^|/)(api|rest|v\\d{1,2})(/|$)");
+
+    /** Response header names that only a cache or CDN adds. */
+    private static final Set<String> CACHE_HEADERS = new HashSet<>(Arrays.asList(
+            "x-cache", "x-cache-status", "x-cache-hits", "cf-cache-status", "age", "x-varnish",
+            "akamai-cache-status", "x-akamai-cache-status", "cdn-cache-control", "x-proxy-cache",
+            "x-fastly-cache-status", "x-served-by", "x-cdn"));
 
     private static final Set<String> URL_NAMES = new HashSet<>(Arrays.asList(
             "url", "uri", "link", "href", "src", "source", "image", "img", "imageurl", "image_url", "avatar",
@@ -234,7 +252,12 @@ public class PlaybookRouter {
                     : new String(msg.getRequest(), java.nio.charset.StandardCharsets.ISO_8859_1);
             String body = raw.length() > ri.getBodyOffset() ? raw.substring(ri.getBodyOffset()) : "";
             String path = ri.getUrl().getPath() == null ? "" : ri.getUrl().getPath();
-            return computeSignals(ri.getMethod(), path, ri.getHeaders(), params, raw, body);
+            List<String> respHeaders = null;
+            if (msg != null && msg.getResponse() != null) {
+                try { respHeaders = helpers.analyzeResponse(msg.getResponse()).getHeaders(); }
+                catch (Exception ignore) { }
+            }
+            return computeSignals(ri.getMethod(), path, ri.getHeaders(), params, raw, body, respHeaders);
         } catch (Exception e) {
             return new HashSet<>();
         }
@@ -248,7 +271,18 @@ public class PlaybookRouter {
      */
     public static Set<String> computeSignals(String method, String path, List<String> headers,
                                              List<Param> params, String raw, String body) {
+        return computeSignals(method, path, headers, params, raw, body, null);
+    }
+
+    /**
+     * As above, plus the captured response's headers (null when there is no response), which decide
+     * {@link #SIG_CACHE}.
+     */
+    public static Set<String> computeSignals(String method, String path, List<String> headers,
+                                             List<Param> params, String raw, String body,
+                                             List<String> responseHeaders) {
         Set<String> s = new HashSet<>();
+        if (isCached(responseHeaders)) s.add(SIG_CACHE);
         String m = method == null ? "" : method.toUpperCase(Locale.ROOT);
         String p = path == null ? "" : path.toLowerCase(Locale.ROOT);
         String b = body == null ? "" : body;
@@ -262,6 +296,7 @@ public class PlaybookRouter {
                 if (l.startsWith("authorization:") || l.startsWith("cookie:") || l.startsWith("x-auth-token:")
                         || l.startsWith("x-api-key:")) s.add(SIG_AUTH);
                 if (l.startsWith("content-type:")) contentType = l.substring(13).trim();
+                if (l.startsWith("accept:") && l.contains("json")) s.add(SIG_API);
             }
         }
         if (raw != null && JWT_RE.matcher(raw).find()) s.add(SIG_JWT);
@@ -270,6 +305,7 @@ public class PlaybookRouter {
             if (seg.matches("\\d{1,}") || seg.matches("[0-9a-f]{8}-[0-9a-f-]{12,}")) { s.add(SIG_ID); break; }
         }
         if (contentType.startsWith("multipart/form-data")) s.add(SIG_MULTIPART);
+        if (contentType.contains("json") || API_PATH.matcher(p).find()) s.add(SIG_API);
         if (p.contains("graphql") || looksLikeGraphqlBody(b)) s.add(SIG_GRAPHQL);
         if (OAUTH_PATH.matcher(p).find()) s.add(SIG_OAUTH);
 
@@ -289,6 +325,24 @@ public class PlaybookRouter {
             }
         }
         return s;
+    }
+
+    /** True when the response headers show a cache or CDN in front of the origin. */
+    static boolean isCached(List<String> responseHeaders) {
+        if (responseHeaders == null) return false;
+        for (String h : responseHeaders) {
+            if (h == null) continue;
+            int c = h.indexOf(':');
+            if (c <= 0) continue;
+            String name = h.substring(0, c).trim().toLowerCase(Locale.ROOT);
+            String value = h.substring(c + 1).trim().toLowerCase(Locale.ROOT);
+            if (CACHE_HEADERS.contains(name)) return true;
+            if (name.equals("via") && (value.contains("varnish") || value.contains("cloudfront")
+                    || value.contains("akamai") || value.contains("squid"))) return true;
+            if (name.equals("server") && (value.contains("cloudflare") || value.contains("akamaighost")
+                    || value.contains("cloudfront"))) return true;
+        }
+        return false;
     }
 
     /** A parameter that carries a URL the server might fetch: a URL-like name, or a value that is a URL. */

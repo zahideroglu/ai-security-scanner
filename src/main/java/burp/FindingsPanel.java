@@ -1477,7 +1477,7 @@ public class FindingsPanel extends JPanel {
     /**
      * Get HTTP service from finding or request/response
      */
-    private IHttpService getHttpService(Finding finding, IHttpRequestResponse requestResponse) {
+    static IHttpService getHttpService(Finding finding, IHttpRequestResponse requestResponse) {
         if (requestResponse != null && requestResponse.getHttpService() != null) {
             return requestResponse.getHttpService();
         }
@@ -1903,16 +1903,56 @@ public class FindingsPanel extends JPanel {
                     I18n.t("findings.title.error"), JOptionPane.WARNING_MESSAGE);
             return;
         }
+        int sent = sendReproStepsToRepeater(callbacks, finding);
+        JOptionPane.showMessageDialog(this, I18n.t("findings.msg.reproSent", sent),
+                I18n.t("findings.title.success"), JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    /**
+     * Each replayable step of the finding's reproduction bundle as its own Repeater tab, captioned with its
+     * role. Returns how many tabs were opened. Shared by this tab and the task screen.
+     */
+    static int sendReproStepsToRepeater(IBurpExtenderCallbacks callbacks, Finding finding) {
         int sent = 0;
-        for (burp.report.ReproStep s : steps) {
+        for (burp.report.ReproStep s : finding.getReproSteps()) {
             if (!s.hasRequest() || s.getHost() == null || s.getHost().isEmpty()) continue;
             int port = s.getPort() > 0 ? s.getPort() : (s.isHttps() ? 443 : 80);
             String caption = finding.getType() + " · " + burp.report.ReproExporter.roleLabel(s.getRole());
             callbacks.sendToRepeater(s.getHost(), port, s.isHttps(), s.getRequest(), caption);
             sent++;
         }
-        JOptionPane.showMessageDialog(this, I18n.t("findings.msg.reproSent", sent),
-                I18n.t("findings.title.success"), JOptionPane.INFORMATION_MESSAGE);
+        return sent;
+    }
+
+    /**
+     * Open the finding's evidence in Repeater: every step of its reproduction bundle when it has one,
+     * otherwise its recorded request (as "Send to Repeater" here does). Returns the number of tabs opened;
+     * 0 when there is nothing that can be sent. Used by the task screen.
+     */
+    static int openInRepeater(IBurpExtenderCallbacks callbacks, Finding finding, IHttpRequestResponse requestResponse) {
+        if (finding == null) return 0;
+        int sent = sendReproStepsToRepeater(callbacks, finding);
+        if (sent > 0) return sent;
+        String requestData = finding.getHttpRequest();
+        if ((requestData == null || requestData.isEmpty()) && requestResponse != null && requestResponse.getRequest() != null) {
+            requestData = new String(requestResponse.getRequest());
+        }
+        if (requestData == null || requestData.isEmpty()) return 0;
+        IHttpService httpService = getHttpService(finding, requestResponse);
+        if (httpService == null) return 0;
+        callbacks.sendToRepeater(httpService.getHost(), httpService.getPort(),
+                "https".equals(httpService.getProtocol()), requestData.getBytes(), finding.getType());
+        return 1;
+    }
+
+    /** The request/response this tab keeps for {@code finding} (the same object), or null. */
+    public IHttpRequestResponse requestResponseOf(Finding finding) {
+        synchronized (findings) {
+            for (int i = 0; i < findings.size(); i++) {
+                if (findings.get(i) == finding) return i < requestResponses.size() ? requestResponses.get(i) : null;
+            }
+        }
+        return null;
     }
 
     /** Copy the finding's reproduction bundle to the clipboard as curl commands or a HAR document. */
@@ -1950,36 +1990,50 @@ public class FindingsPanel extends JPanel {
         }
 
         Finding finding = findings.get(selectedRow);
+        if (confirmAndMarkFalsePositive(finding, this)) {
+            JOptionPane.showMessageDialog(this, I18n.t("findings.msg.markedFalsePositive"));
+        }
+    }
 
-        int result = JOptionPane.showConfirmDialog(this,
+    /**
+     * Ask (confirmation, then an optional reason) and, on yes, mark {@code finding} as a false positive: the
+     * flag on the object, the database row, and its row in this table. The one way a finding is marked as a
+     * false positive — this tab and the task screen both go through it, so the two views agree.
+     * EDT only. Returns true when it was marked.
+     */
+    public boolean confirmAndMarkFalsePositive(Finding finding, Component parent) {
+        if (finding == null) return false;
+        int result = JOptionPane.showConfirmDialog(parent,
             I18n.t("findings.msg.confirmFalsePositive", finding.getType()),
             I18n.t("findings.title.confirmFalsePositive"),
             JOptionPane.YES_NO_OPTION);
+        if (result != JOptionPane.YES_OPTION) return false;
 
-        if (result == JOptionPane.YES_OPTION) {
-            String reason = JOptionPane.showInputDialog(this,
-                    I18n.t("findings.msg.falsePositiveReason"),
-                    I18n.t("findings.title.falsePositiveNote"), JOptionPane.QUESTION_MESSAGE);
-            finding.setFalsePositive(true);
-            // Persist so the RAG + ambient learning loop stop suggesting this class here.
-            if (finding.getDbId() > 0 && dbManager != null) {
-                try {
-                    dbManager.markAsFalsePositive(finding.getDbId(), reason);
-                } catch (Exception ex) {
-                    System.err.println("[FindingsPanel] markAsFalsePositive DB error: " + ex.getMessage());
-                }
+        String reason = JOptionPane.showInputDialog(parent,
+                I18n.t("findings.msg.falsePositiveReason"),
+                I18n.t("findings.title.falsePositiveNote"), JOptionPane.QUESTION_MESSAGE);
+        finding.setFalsePositive(true);
+        // Persist so the RAG + ambient learning loop stop suggesting this class here.
+        if (finding.getDbId() > 0 && dbManager != null) {
+            try {
+                dbManager.markAsFalsePositive(finding.getDbId(), reason);
+            } catch (Exception ex) {
+                System.err.println("[FindingsPanel] markAsFalsePositive DB error: " + ex.getMessage());
             }
-            // Remove the row from the table AND from both backing lists. requestResponses is indexed by the
-            // same row number as findings; leaving it untrimmed shifted every later row onto the previous
-            // finding's request (wrong host in Repeater, wrong request in the detail pane and the PoC).
-            tableModel.removeRow(selectedRow);
-            synchronized (findings) {
-                findings.remove(selectedRow);
-                if (selectedRow < requestResponses.size()) requestResponses.remove(selectedRow);
-            }
-
-            JOptionPane.showMessageDialog(this, I18n.t("findings.msg.markedFalsePositive"));
         }
+        // Remove the row from the table AND from both backing lists. requestResponses is indexed by the
+        // same row number as findings; leaving it untrimmed shifted every later row onto the previous
+        // finding's request (wrong host in Repeater, wrong request in the detail pane and the PoC).
+        synchronized (findings) {
+            for (int row = 0; row < findings.size(); row++) {
+                if (findings.get(row) != finding) continue;
+                if (row < tableModel.getRowCount()) tableModel.removeRow(row);
+                findings.remove(row);
+                if (row < requestResponses.size()) requestResponses.remove(row);
+                break;
+            }
+        }
+        return true;
     }
     
     /**

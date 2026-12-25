@@ -203,4 +203,81 @@ class AgentRequestGuardTest {
         assertFalse(d.allowed);
         assertFalse(d.readOnly);
     }
+
+    // ------------------------------------------------------------------ session-ending endpoints
+    // A logout is a GET on many sites, so "read-only" does not make it harmless: replaying it with a live
+    // session ends that session for every campaign that runs after it.
+
+    @Test
+    void aLogoutIsNeverSentEvenThoughItIsAGet() {
+        Decision d = send(http("GET /api/auth/logout HTTP/1.1", "Host: " + HOST), false);
+        assertFalse(d.allowed);
+        assertTrue(d.reason.contains("oturum"), d.reason);
+    }
+
+    @Test
+    void consentForWritesDoesNotAllowALogout() {
+        assertFalse(send(http("GET /api/auth/logout HTTP/1.1", "Host: " + HOST), true).allowed);
+        assertFalse(send(http("POST /api/auth/logout HTTP/1.1", "Host: " + HOST), true).allowed);
+    }
+
+    @Test
+    void aLogoutIsNotReplayedAsAnotherSessionEither() {
+        Decision d = AgentRequestGuard.check(http("GET /account/signout HTTP/1.1", "Host: " + HOST),
+                BASE_GET, Tool.REPLAY_AS_SESSION, false);
+        assertFalse(d.allowed);
+    }
+
+    @Test
+    void theUsualSpellingsAreAllRecognised() {
+        for (String path : new String[]{"/logout", "/api/v2/Auth/LogOut", "/user/log-off", "/session/sign-out",
+                "/oauth/revoke", "/api/end-session", "/logout.do", "/api/auth/logout?next=/"}) {
+            assertFalse(send(http("GET " + path + " HTTP/1.1", "Host: " + HOST), false).allowed, path);
+        }
+    }
+
+    @Test
+    void anEncodedLogoutIsStillALogout() {
+        assertFalse(send(http("GET /api/auth/log%6Fut HTTP/1.1", "Host: " + HOST), false).allowed);
+        assertFalse(send(http("GET /api/auth/%6c%6f%67%6f%75%74 HTTP/1.1", "Host: " + HOST), false).allowed);
+    }
+
+    @Test
+    void anAbsoluteUrlToALogoutIsRefusedToo() {
+        assertFalse(send(http("GET http://" + HOST + "/logout HTTP/1.1", "Host: " + HOST), false).allowed);
+    }
+
+    @Test
+    void theWordInAQueryValueIsNotALogout() {
+        Decision d = send(http("GET /api/orders/42?note=logout HTTP/1.1", "Host: " + HOST), false);
+        assertTrue(d.allowed, d.reason);
+    }
+
+    // ------------------------------------------------------------------ URL-rewrite headers
+    // X-Original-URL / X-Rewrite-URL make some front ends route the request to another path, so they get the
+    // same host and session-ending checks as the request line.
+
+    @Test
+    void aRewriteHeaderToALogoutIsRefused() {
+        for (String h : new String[]{"X-Original-URL: /api/auth/logout", "X-Rewrite-URL: /user/log%6Fut",
+                "x-original-url: https://" + HOST + "/signout"}) {
+            Decision d = send(http("GET /api/orders/41 HTTP/1.1", "Host: " + HOST, h), false);
+            assertFalse(d.allowed, h);
+        }
+    }
+
+    @Test
+    void aRewriteHeaderToAnotherHostOrJunkIsRefused() {
+        for (String h : new String[]{"X-Original-URL: https://evil.test/admin", "X-Rewrite-URL: //evil.test/x",
+                "X-Original-URL: admin", "X-Original-URL: http://" + HOST + "@evil.test/"}) {
+            assertFalse(send(http("GET /api/orders/41 HTTP/1.1", "Host: " + HOST, h), false).allowed, h);
+        }
+    }
+
+    @Test
+    void aRewriteHeaderToAnotherPathOnTheSameHostIsAllowed() {
+        Decision d = send(http("GET /api/orders/41 HTTP/1.1", "Host: " + HOST, "X-Original-URL: /admin/users"), false);
+        assertTrue(d.allowed, d.reason);
+        assertTrue(d.readOnly);
+    }
 }

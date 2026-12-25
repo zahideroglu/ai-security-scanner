@@ -33,14 +33,14 @@ public final class TaskSummary {
     /** Findings that stand as verified. */
     public int confirmedCount() {
         int n = 0;
-        for (Finding f : findings) if (!f.isNeedsReview() && !f.isFalsePositive()) n++;
+        for (Finding f : findings) if (!f.isForReview() && !f.isFalsePositive()) n++;
         return n;
     }
 
     /** Findings that are leads for a human to check. */
     public int needsReviewCount() {
         int n = 0;
-        for (Finding f : findings) if (f.isNeedsReview() && !f.isFalsePositive()) n++;
+        for (Finding f : findings) if (f.isForReview() && !f.isFalsePositive()) n++;
         return n;
     }
 

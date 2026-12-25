@@ -44,6 +44,8 @@ public class Finding {
      *  Such a finding is neither silently confirmed nor silently dropped — it is surfaced, flagged for human
      *  review, with its effective severity capped. Runtime-only; not persisted. */
     private boolean needsReview = false;
+    /** A deterministic check proved this finding (see {@link #hasDeterministicEvidence()}). Runtime-only. */
+    private boolean deterministicProof = false;
 
     // ===== Retest state (on-demand "is it fixed yet?" re-check; session-scoped, not persisted) =====
     /** Outcome of the most recent retest of this finding. */
@@ -588,11 +590,36 @@ public class Finding {
     /** True when this finding carries a replayable proof trail (at least the attack step). */
     public boolean hasReproBundle() { return !reproSteps.isEmpty(); }
 
-    /** Iron rule: a reported high-severity finding must carry a deterministic comparison/oracle result. */
+    /**
+     * Iron rule: a reported high-severity finding must carry a deterministic comparison/oracle result.
+     *
+     * <p>True only when a deterministic check recorded that it proved the claim ({@link #markDeterministicProof()})
+     * and nothing refuted it since. A stored control response is input to a comparison, not its outcome, and
+     * {@link OracleVerdict#CONFIRMED} is also what a model's verdict sets — neither counts on its own.
+     */
     public boolean hasDeterministicEvidence() {
-        if (oracleVerdict == OracleVerdict.CONFIRMED) return true;
-        return httpResponse != null && !httpResponse.isEmpty()
-            && controlResponse != null && !controlResponse.isEmpty();
+        return deterministicProof && !isFalsePositive && oracleVerdict != OracleVerdict.REFUTED;
+    }
+
+    /** Recorded by a deterministic check (ownership ground truth, denied control …) that proved this finding. */
+    public void markDeterministicProof() { this.deterministicProof = true; }
+    /** The mark itself, whatever happened to the finding since (to save and restore it). */
+    public boolean isDeterministicProofRecorded() { return deterministicProof; }
+
+    /** Confirmed, but only by a model's judgement: no deterministic check backs it. */
+    public boolean isModelJudgementOnly() {
+        return oracleVerdict == OracleVerdict.CONFIRMED && !hasDeterministicEvidence();
+    }
+
+    /**
+     * Counted under "review" on the task screen: flagged for review, or confirmed only by a model. A model's
+     * "confirmed" is a lead to verify — on a test bank a small model confirmed a public-by-design endpoint.
+     */
+    public boolean isForReview() {
+        return isNeedsReview() || isModelJudgementOnly()
+                // Nothing decided it (the model could not be reached, its vote was split, a module left it
+                // open): without a deterministic proof that is a lead, not a confirmed finding.
+                || (oracleVerdict == OracleVerdict.INCONCLUSIVE && !hasDeterministicEvidence());
     }
 
     /** Symbolic confidence tier (CONFIRMED/FIRM/TENTATIVE) from numeric confidence + oracle verdict. */

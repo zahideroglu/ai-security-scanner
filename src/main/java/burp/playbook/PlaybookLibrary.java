@@ -36,7 +36,9 @@ public class PlaybookLibrary {
             "graphql",
             "oauth",
             "file-upload",
-            "race-condition"
+            "race-condition",
+            "api-security",
+            "cache-deception"
     };
 
     /** The bundled skill ids, in manifest order (for the settings list and tests). */

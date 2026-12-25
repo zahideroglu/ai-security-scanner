@@ -133,7 +133,7 @@ public class ScenarioAccessTester {
                     // An AUTHORIZATION denial (403/404) is evidence too: the application told this caller and
                     // the object's owner apart. (An auth failure / dead session is not — see AccessOracle.)
                     if (manip != null && oracle.isAuthorizationDenial(manip.getResponse())) {
-                        evidence.record(victim.role, victim.key(), attacker, false);
+                        evidence.record(victim.role, victim.accessKey(), attacker, false);
                     }
                     continue;
                 }
@@ -186,6 +186,7 @@ public class ScenarioAccessTester {
                     wf.setHttpResponse(manipBody);
                     if (proven) {
                         wf.setOracleVerdict(burp.Finding.OracleVerdict.CONFIRMED);
+                        wf.markDeterministicProof(); // victim write granted while the invalid-id control was denied
                     } else {
                         // 2xx on the victim's write with NO usable control: a lead, not a proof.
                         wf.setOracleVerdict(burp.Finding.OracleVerdict.INCONCLUSIVE);
@@ -194,7 +195,7 @@ public class ScenarioAccessTester {
                     }
                     note(wf, I18n.t("f.sat.writeidor.note"));
                     attachRepro(wf, victim, manip, null, attacker);
-                    evidence.record(victim.role, victim.key(), attacker, true);
+                    evidence.record(victim.role, victim.accessKey(), attacker, true);
                     hits.add(new Hit(attacker, victim, wf, true, "", manipBody, "", false));
                     continue; // handled as write-IDOR; skip the read body-comparison path below
                 }
@@ -230,9 +231,9 @@ public class ScenarioAccessTester {
                     negBody = bodyOf(neg);
                 }
 
-                // Baseline: A's own object of the same type (reference shape), if any.
+                // Baseline: A's own object of the same type, on the same endpoint when A has one (reference shape).
                 String baseBody = "";
-                AccessModel.OwnedObject own = model.ownObjectOfType(attacker, victim.type);
+                AccessModel.OwnedObject own = model.ownObjectOfType(attacker, victim.type, victim.endpoint);
                 if (own != null && own.request.getResponse() != null) baseBody = bodyBytes(own.request.getResponse());
 
                 // The attacker got a GRANTED response to the VICTIM's object. It must be a real body AND
@@ -262,7 +263,7 @@ public class ScenarioAccessTester {
                 f.setHttpResponse(manipBody);
                 if (!negBody.isEmpty()) f.setControlResponse(negBody);
                 attachRepro(f, victim, manip, neg, attacker);
-                evidence.record(victim.role, victim.key(), attacker, true);
+                evidence.record(victim.role, victim.accessKey(), attacker, true);
                 hits.add(new Hit(attacker, victim, f, false, baseBody, manipBody, negBody, ownerMatch));
             }
         }
@@ -283,7 +284,7 @@ public class ScenarioAccessTester {
                               List<Finding> findings, StageListener l) {
         Map<String, List<Hit>> unprovenByPair = new java.util.LinkedHashMap<>();
         for (Hit h : hits) {
-            String proof = evidence.proof(h.attacker, h.victim.role, h.victim.key());
+            String proof = evidence.proof(h.attacker, h.victim.role, h.victim.accessKey());
             if (proof == null) {
                 String pair = h.attacker + "→" + h.victim.role;
                 List<Hit> list = unprovenByPair.get(pair);
@@ -298,6 +299,7 @@ public class ScenarioAccessTester {
                 // Cross-owner access proven by ground truth → CONFIRMED. The AI below is only a refinement: it
                 // may DOWNGRADE on an active refutation, but an unavailable AI never weakens a proven hit.
                 f.setOracleVerdict(burp.Finding.OracleVerdict.CONFIRMED);
+                f.markDeterministicProof(); // attacker and owner proven distinct by ground truth
                 if (h.ownerMatch) {
                     f.setConfidence(Math.max(f.getConfidence(), 0.95));
                     note(f, I18n.t("f.sat.ownermatch"));

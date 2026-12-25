@@ -49,6 +49,10 @@ public class AiApiClient {
     // default temperature. Remembered per client so the fallback costs one extra call at most.
     private volatile boolean useMaxCompletionTokens;
     private volatile boolean omitTemperature;
+    // Local provider only: ask the server not to let the model "think" before it answers (see sendOpenAi).
+    private volatile boolean suppressThinking;
+    // Learned from a 400/422: this server does not accept the field that turns thinking off.
+    private volatile boolean omitReasoningEffort;
 
     // Constructor for AI API
     public AiApiClient(String apiUrl, String apiKey, String model, int timeout, boolean allowInsecureSsl) {
@@ -104,12 +108,14 @@ public class AiApiClient {
             return client;
         } else if ("local".equals(settings.getApiProvider())) {
             // Local AI model (Ollama / LM Studio / llama.cpp / vLLM / LiteLLM - OpenAI compatible)
-            return new AiApiClient(
+            AiApiClient client = new AiApiClient(
                     settings.getLocalApiUrl(),
                     settings.getLocalApiKey(),
                     settings.getLocalModel(),
                     settings.getTimeout(),
                     settings.isAllowInsecureSsl());
+            client.setSuppressThinking(!settings.isLocalThinkingEnabled());
+            return client;
         } else {
             // Hosted provider: wire format + auth header come from the selected preset.
             AiApiClient client = new AiApiClient(
@@ -149,6 +155,7 @@ public class AiApiClient {
             this.apiKey = settings.getLocalApiKey();
             this.model = settings.getLocalModel();
             applyPreset(null, false);
+            this.suppressThinking = !settings.isLocalThinkingEnabled();
         } else {
             this.useGateway = false;
             this.gatewayClient = null;
@@ -175,6 +182,13 @@ public class AiApiClient {
         this.redactSecrets = redactSecrets;
         this.useMaxCompletionTokens = false;
         this.omitTemperature = false;
+        this.suppressThinking = false;   // only the local provider turns it on, after this call
+        this.omitReasoningEffort = false;
+    }
+
+    /** Ask the server not to let the model "think" before it answers (local provider; see sendOpenAi). */
+    public void setSuppressThinking(boolean v) {
+        this.suppressThinking = v;
     }
 
     /** Model id and optional envelope code for gateway mode. No-op for other providers. */
@@ -299,17 +313,20 @@ public class AiApiClient {
             messagesArray.put(msgObj);
         }
 
-        // At most two adaptive retries: one per parameter the server may reject.
+        // At most three adaptive retries: one per parameter the server may reject.
         for (int adapt = 0; ; adapt++) {
             JSONObject payload = new JSONObject();
             payload.put("model", useModel);
             if (!omitTemperature) payload.put("temperature", temperature);
             payload.put(useMaxCompletionTokens ? "max_completion_tokens" : "max_tokens", maxTokens);
             payload.put("messages", messagesArray);
+            // A local "thinking" model reasons first and the reasoning counts against max_tokens: with the
+            // limits used here it spent the whole budget thinking and returned empty content.
+            if (suppressThinking && !omitReasoningEffort) payload.put("reasoning_effort", "none");
             try {
                 return sendRequestWithRetry(endpoint, payload.toString(), Math.max(1, maxRetries));
             } catch (Exception e) {
-                if (adapt >= 2 || !learnFromBadRequest(e.getMessage())) throw e;
+                if (adapt >= 3 || !learnFromBadRequest(e.getMessage())) throw e;
             }
         }
     }
@@ -319,8 +336,16 @@ public class AiApiClient {
      * flag changed (so a retry can succeed), false when the error is about something else.
      */
     boolean learnFromBadRequest(String error) {
-        if (error == null || !error.startsWith("API returned 400")) return false;
-        String e = error.toLowerCase();
+        if (error == null) return false;
+        String e = error.toLowerCase(java.util.Locale.ROOT);
+        // A server that does not know (or does not allow) the thinking switch: ask again without it.
+        if (suppressThinking && !omitReasoningEffort
+                && (error.startsWith("API returned 400") || error.startsWith("API returned 422"))
+                && (e.contains("reasoning") || e.contains("think"))) {
+            omitReasoningEffort = true;
+            return true;
+        }
+        if (!error.startsWith("API returned 400")) return false;
         if (!useMaxCompletionTokens && e.contains("max_tokens") && e.contains("max_completion_tokens")) {
             useMaxCompletionTokens = true;
             return true;

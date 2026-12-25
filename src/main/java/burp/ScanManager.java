@@ -71,12 +71,9 @@ public class ScanManager {
     // Deterministic rules generate candidates fast; AI then decides on each one.
     // Auto-on when AI is configured; fail-open (AI down -> keep the deterministic verdict).
 
+    /** The model is always tried, whatever the settings lack: a call that fails leaves the finding for review. */
     private boolean aiReady() {
-        try {
-            return aiClient != null && settings.getApiUrl() != null && !settings.getApiUrl().trim().isEmpty();
-        } catch (Exception e) {
-            return false;
-        }
+        return aiClient != null;
     }
 
     /** AI verdict on ONE candidate finding (mutates it): confirm -> set AI confidence + reasoning;
@@ -134,18 +131,59 @@ public class ScanManager {
         }
     }
 
+    /**
+     * Authorization-matrix V1/V2 (anonymous reaches a protected path / a low role reaches a privileged one).
+     * {@code f}'s response is what the unauthorized identity received; {@code legitimate} is the captured
+     * exchange; {@code controlBody} is the anonymous caller's response, when the matrix has one. These go to the
+     * general verifier (the same prompt, truncation and client-side redaction {@link #aiJudge} uses) — NOT to the
+     * id-swap BOLA judge, whose "same body = the caller's own data" rule is backwards for an anonymous or
+     * low-privilege caller receiving the protected content.
+     *
+     * <p>The control is put on the finding only for the duration of the call: kept there, it would make the
+     * finding count as carrying deterministic evidence ({@link Finding#hasDeterministicEvidence()}), which this
+     * model-judged comparison is not.
+     */
+    private void aiJudgeUnauthorizedResponse(Finding f, IHttpRequestResponse legitimate, String controlBody) {
+        if (f == null || !aiReady()) return;
+        String savedControl = f.getControlResponse();
+        try {
+            burp.ai.AIFalsePositiveFilter filter =
+                    new burp.ai.AIFalsePositiveFilter(aiClient, helpers, stdout, stderr);
+            burp.ai.AIFalsePositiveFilter.ValidationResult r;
+            f.setControlResponse(controlBody);
+            try {
+                r = isHighSeverity(f.getSeverity())
+                        ? filter.verifyConsensus(f, legitimate, null, null)
+                        : filter.verifyFinding(f, legitimate, null, null);
+            } finally {
+                f.setControlResponse(savedControl);
+            }
+            boolean modelRefuted = !r.verificationUnavailable && !r.isValidVulnerability && !r.needsManualReview;
+            if (modelRefuted && !burp.authz.MatrixEvidence.refutationMayHide(r.reasoning)) {
+                burp.authz.MatrixEvidence.keepForReview(f, r.reasoning);
+                appendAiNote(f, "AI yanlış pozitif dedi; kuralın bulduğu ihlal gizlenmedi — manuel inceleme: "
+                        + (r.reasoning == null ? "" : r.reasoning));
+                return;
+            }
+            applyVerdict(f, r);
+        } catch (Exception e) {
+            // fail-open as aiJudge: the deterministic matrix verdict stands
+        }
+    }
+
     private void applyVerdict(Finding f, burp.ai.AIFalsePositiveFilter.ValidationResult r) {
         String why = (r.reasoning == null) ? "" : r.reasoning;
         if (r.verificationUnavailable) {
             // A finding already PROVEN deterministically (oracle CONFIRMED — e.g. ground-truth cross-owner
             // BOLA) stands on its own evidence: an unavailable/timed-out AI is a missing bonus check, not
             // grounds to downgrade it. Mark it directly; only an ACTIVE refutation may weaken it.
-            if (f.getOracleVerdict() == burp.Finding.OracleVerdict.CONFIRMED) {
+            if (f.getOracleVerdict() == burp.Finding.OracleVerdict.CONFIRMED || f.hasDeterministicEvidence()) {
                 appendAiNote(f, "AI doğrulanamadı — bulgu deterministik kanıta dayanıyor, olduğu gibi bırakıldı.");
                 return;
             }
             // Otherwise fail-CLOSED: don't let an unverified high-severity claim stand.
             f.setOracleVerdict(burp.Finding.OracleVerdict.INCONCLUSIVE);
+            f.setNeedsReview(true); // not verified: the task screen must not show it as confirmed
             f.setConfidence(Math.min(f.getConfidence(), 0.49)); // effective-severity caps it down
             f.addVerificationStep("AI doğrulaması yapılamadı — bu bulguyu manuel doğrula.");
             appendAiNote(f, "AI doğrulanamadı (fail-closed): " + why);
@@ -156,6 +194,7 @@ public class ScanManager {
                 // Split / uncertain verdict (e.g. votes tied with one lens unavailable) — do NOT hard-drop a
                 // possibly-real finding; keep it flagged for manual review instead of marking it a FP.
                 f.setOracleVerdict(burp.Finding.OracleVerdict.INCONCLUSIVE);
+                f.setNeedsReview(true);
                 f.setConfidence(Math.min(f.getConfidence(), 0.45));
                 appendAiNote(f, "AI kararsız (bölünmüş oy) — manuel inceleme önerilir: " + why);
                 return;
@@ -903,7 +942,7 @@ public class ScanManager {
         aiJudgeAll(message, findings, "hızlı tarama", l);
         l.onStageComplete(burp.engine.DetectionStage.VERIFY,
                 burp.engine.StageResult.ok(burp.engine.DetectionStage.VERIFY,
-                        aiReady() ? "AI her bulguda karar verdi" : "deterministik (AI yapılandırılmamış)"));
+                        aiReady() ? "adaylar AI'a soruldu; doğrulanamayanlar İncele'de" : "deterministik (AI yapılandırılmamış)"));
 
         l.onStageStart(burp.engine.DetectionStage.REPORT);
         // Only findings that were actually surfaced count (AI-refuted / suppressed ones do not).
@@ -1540,6 +1579,95 @@ public class ScanManager {
         return surfaced;
     }
 
+    /** What the JS analysis step found and sent. */
+    public static final class JsOutcome {
+        public final int scripts;
+        public final int newApiEndpoints;
+        public final int verified;
+        /** Findings that were surfaced (not suppressed). */
+        public final java.util.List<Finding> surfaced;
+
+        public JsOutcome(int scripts, int newApiEndpoints, int verified, java.util.List<Finding> surfaced) {
+            this.scripts = scripts;
+            this.newApiEndpoints = newApiEndpoints;
+            this.verified = verified;
+            this.surfaced = surfaced;
+        }
+    }
+
+    /** Last JS inventory per host (lower-case), for the agent's context. */
+    private final java.util.Map<String, burp.recon.JsAnalyzer.Inventory> jsInventories =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The JS inventory of {@code host} from the last JS analysis, or null. */
+    public burp.recon.JsAnalyzer.Inventory jsInventory(String host) {
+        return host == null ? null : jsInventories.get(host.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /**
+     * JS analysis on the CALLING thread: read the host's scripts, pages and source maps already captured,
+     * try a few source maps, verify the API endpoints the code references but the history has not seen, add
+     * the ones that exist to the site map (so every later step tests them), and report what is exposed.
+     */
+    public JsOutcome analyzeJavaScriptBlocking(IHttpRequestResponse seed, burp.engine.StageListener l) {
+        burp.recon.JsSurfaceScanner scanner = new burp.recon.JsSurfaceScanner(callbacks, helpers, globalRateLimiter, stdout);
+        burp.recon.JsSurfaceScanner.Outcome o = scanner.run(seed, true, l);
+        burp.recon.JsAnalyzer.Inventory inv = o.inventory;
+        try {
+            jsInventories.put(helpers.analyzeRequest(seed).getUrl().getHost().toLowerCase(java.util.Locale.ROOT), inv);
+        } catch (Exception ignore) { }
+
+        int api = 0;
+        for (burp.recon.JsAnalyzer.Endpoint e : inv.endpoints()) if (e.apiLike) api++;
+        l.siteLog(burp.i18n.I18n.t("js.log.summary", inv.scripts, api, o.newApiEndpoints,
+                inv.graphqlOps().size(), inv.webSockets.size(), inv.params.size()));
+        if (o.mapRequests + o.verifyRequests > 0) {
+            l.siteLog(burp.i18n.I18n.t("js.log.requests", o.mapRequests, o.verifyRequests));
+        }
+        if (o.unreadable > 0) l.siteLog(burp.i18n.I18n.t("js.log.unreadable", o.unreadable));
+        if (api > 0) {
+            int shown = 0, cap = 40;
+            StringBuilder sb = new StringBuilder(burp.i18n.I18n.t("js.log.endpoints", cap));
+            for (burp.recon.JsAnalyzer.Endpoint e : inv.endpoints()) {
+                if (!e.apiLike) continue;
+                if (shown++ >= cap) break;
+                sb.append("\n  • ").append(e);
+            }
+            l.siteLog(sb.toString());
+        }
+        if (!inv.graphqlOps().isEmpty()) {
+            StringBuilder sb = new StringBuilder(burp.i18n.I18n.t("js.log.graphql"));
+            int shown = 0;
+            for (burp.recon.JsAnalyzer.GraphqlOp g : inv.graphqlOps()) {
+                if (shown++ >= 20) break;
+                sb.append("\n  • ").append(g.type).append(' ').append(g.name);
+            }
+            l.siteLog(sb.toString());
+        }
+        java.util.List<String> notable = burp.recon.JsAnalyzer.notableParams(inv.params, 25);
+        if (!notable.isEmpty()) l.siteLog(burp.i18n.I18n.t("js.log.params") + " " + String.join(", ", notable));
+
+        java.util.List<Finding> surfaced = new java.util.ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int i = 0; i < o.findings.size(); i++) {
+            Finding f = o.findings.get(i);
+            IHttpRequestResponse msg = o.findingMessages.get(i);
+            if (reportFindingDeduped(msg != null ? msg : seed, f, "js-analysis", "JS Analysis", seen)) surfaced.add(f);
+        }
+        return new JsOutcome(inv.scripts, o.newApiEndpoints, o.verified.size(), surfaced);
+    }
+
+    /**
+     * Authenticated read-only crawl on the CALLING thread, once per identity (see
+     * {@link burp.recon.SessionCrawler}); what it reaches joins the site map, so the later steps test it.
+     */
+    public burp.recon.SessionCrawler.Outcome crawlBlocking(IHttpRequestResponse seed,
+                                                          java.util.List<MultiSessionTester.UserSession> roles,
+                                                          MultiSessionTester sessions, burp.engine.StageListener l) {
+        return burp.recon.SessionCrawler.runInBurp(callbacks, helpers, globalRateLimiter, sessions, seed, roles,
+                () -> burp.engine.RunControl.stopped(l));
+    }
+
     /**
      * Shared matrix run + report path used by both the manual and autonomous variants. On the CALLING
      * thread; returns the findings that were surfaced.
@@ -1566,16 +1694,37 @@ public class ScanManager {
         java.util.Set<String> seen = new java.util.HashSet<>();
         l.onStageStart(burp.engine.DetectionStage.REPORT);
         java.util.List<Finding> surfacedMatrix = new java.util.ArrayList<>();
+        int judged = 0;
+        final boolean aiWillJudge = aiReady();
         for (burp.authz.AuthMatrix.Violation v : matrix.violations) {
+            // Stop means stop: each candidate costs an AI call, so do not start another one after Stop.
+            // (The matrix itself is still shown; the step ends as "stopped", not as "done".)
+            if (l.isAborted()) break;
+            judged++;
+            // One AI call per candidate can take a while on a slow model: say which one is being assessed.
+            if (aiWillJudge) l.onStageProgress(burp.engine.DetectionStage.REPORT,
+                    burp.i18n.I18n.t("task.progress.judging", judged, matrix.violations.size()));
             Finding f = new Finding(v.type, v.severity, v.confidence, v.description,
                     v.url, v.evidence, burp.i18n.I18n.t("f.sm.authzmatrix.exp"), v.remediation);
             f.setAffectedUrl(v.url);
             IHttpRequestResponse fb = v.base != null ? v.base : seed;
-            if (v.manipulatedBody != null && v.baselineBody != null) {
-                f.setHttpResponse(v.manipulatedBody);
-                aiJudgeAccess(f, v.evidence, v.baselineBody, v.manipulatedBody, v.controlBody); // BOLA: AI 3 yanıt (negatif kontrol dahil)
-            } else {
-                aiJudge(f, fb); // V1/V2 tek-yanıt
+            switch (burp.authz.MatrixEvidence.route(v)) {
+                case SESSION_SWAP:
+                    f.setHttpResponse(v.manipulatedBody);
+                    aiJudgeAccess(f, v.evidence, v.baselineBody, v.manipulatedBody, v.controlBody); // BOLA: AI 3 yanıt (negatif kontrol dahil)
+                    break;
+                case UNAUTHORIZED_RESPONSE:
+                    // V1/V2: the judge is shown what the unauthorized identity actually received (as the
+                    // evidence response), the captured legitimate exchange (as the baseline) and, for V2, what an
+                    // anonymous caller got (as the control).
+                    f.setHttpResponse(v.unauthorizedBody);
+                    aiJudgeUnauthorizedResponse(f, fb, v.controlBody);
+                    break;
+                case MISSING_RESPONSE:
+                default:
+                    // Nothing the unauthorized identity received to judge: no AI verdict, needs review.
+                    burp.authz.MatrixEvidence.markUnjudgeable(f);
+                    break;
             }
             if (reportFindingDeduped(fb, f, "authz-matrix", "Authorization Matrix", seen)) surfacedMatrix.add(f);
         }
@@ -1953,6 +2102,10 @@ public class ScanManager {
                 }
                 String path = ri.getUrl().getPath();
                 if (path == null) path = "/";
+                // A logout is never a test target: replaying it ends the session the rest of the run needs.
+                if (burp.authz.AccessOracle.endsSession(path)) {
+                    continue;
+                }
                 // Dedup by endpoint TEMPLATE (ids/uuids/hashes → {id}) so duplicate history requests
                 // that differ only in a resource id collapse to one AI run instead of many.
                 String key = burp.scan.EndpointKey.of(ri.getMethod(), path);

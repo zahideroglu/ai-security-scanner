@@ -54,6 +54,7 @@ public class SettingsPanel extends JPanel {
     private JTextField localApiUrlField;
     private JComboBox<String> localModelComboBox;
     private JTextField localApiKeyField;
+    private JCheckBox localThinkingCheckBox;                  // let a local thinking model reason (default off)
     private JPanel localPanel;
     private JPanel sharedModelPanel;
 
@@ -499,6 +500,14 @@ public class SettingsPanel extends JPanel {
         JPanel keyPanel = createLabeledField(I18n.t("settings.local.key"), localApiKeyField = new JTextField(30));
         I18nUI.tip(localApiKeyField, "settings.local.key.tip");
 
+        // A local "thinking" model spends the reply budget on reasoning; off unless the user wants it.
+        localThinkingCheckBox = I18nUI.text(new JCheckBox(), "settings.local.thinking");
+        localThinkingCheckBox.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        localThinkingCheckBox.setBackground(ColorScheme.BG_CARD);
+        localThinkingCheckBox.setAlignmentX(Component.LEFT_ALIGNMENT);
+        localThinkingCheckBox.setSelected(false);
+        I18nUI.tip(localThinkingCheckBox, "settings.local.thinking.tip");
+
         // Info label
         JTextArea infoLabel = I18nUI.multiline("settings.local.info");
         infoLabel.setFont(new Font("Segoe UI", Font.PLAIN, 11));
@@ -512,6 +521,8 @@ public class SettingsPanel extends JPanel {
         panel.add(modelPanel);
         panel.add(Box.createVerticalStrut(8));
         panel.add(keyPanel);
+        panel.add(Box.createVerticalStrut(8));
+        panel.add(localThinkingCheckBox);
         panel.add(Box.createVerticalStrut(8));
         panel.add(infoLabel);
 
@@ -1371,6 +1382,7 @@ public class SettingsPanel extends JPanel {
             localApiUrlField.setText(currentSettings.getLocalApiUrl());
             localModelComboBox.setSelectedItem(currentSettings.getLocalModel());
             localApiKeyField.setText(currentSettings.getLocalApiKey());
+            localThinkingCheckBox.setSelected(currentSettings.isLocalThinkingEnabled());
 
             // Toggle API provider panels
             toggleAPIProvider();
@@ -1450,6 +1462,7 @@ public class SettingsPanel extends JPanel {
             Object localModelSel = localModelComboBox.getSelectedItem();
             currentSettings.setLocalModel(localModelSel != null ? localModelSel.toString().trim() : "");
             currentSettings.setLocalApiKey(localApiKeyField.getText().trim());
+            currentSettings.setLocalThinkingEnabled(localThinkingCheckBox.isSelected());
 
             currentSettings.setAutoScan(autoScanCheckBox.isSelected());
             currentSettings.setUseScope(useScopeCheckBox.isSelected());
@@ -1896,6 +1909,8 @@ public class SettingsPanel extends JPanel {
                         (Integer) timeoutComboBox.getSelectedItem(),
                         currentSettings != null && currentSettings.isAllowInsecureSsl()
                     );
+                    // test what a scan will actually send
+                    testClient.setSuppressThinking(!localThinkingCheckBox.isSelected());
                 } else {
                     testClient = new AiApiClient(
                         apiEndpointField.getText().trim(),
