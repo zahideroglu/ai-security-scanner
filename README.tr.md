@@ -108,7 +108,7 @@ export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Hom
 1. **Settings → API Configuration** — sağlayıcı seç:
    - **Hosted API (API anahtarı)**: **Preset** seç (OpenAI, Anthropic/Claude, Google Gemini, Azure OpenAI, OpenRouter, Mistral, DeepSeek, Groq, Together, xAI, LiteLLM, vLLM, Custom) → temel URL, istek biçimi ve anahtar başlığı otomatik ayarlanır; anahtarını yapıştır, modeli seç, **Test Connection**. **Buluta göndermeden önce gizli verileri maskele** varsayılan olarak açık.
    - **Local LLM**: preset seç (Ollama `:11434/v1`, LM Studio `:1234/v1`, llama.cpp `:8080/v1`, vLLM `:8000/v1`, LiteLLM `:4000/v1`), anahtar gerekmez.
-   - **Enterprise Gateway** *(gelişmiş)*: OAuth token-exchange (ör. Keycloak) → iç LLM gateway'iniz. Gateway URL ve token URL panelden ya da `secrets.json`'dan girilir.
+   - **Enterprise Gateway** *(gelişmiş)*: OAuth token-exchange (ör. Keycloak) → iç LLM gateway'iniz. Gateway URL ve token URL panelden ya da `secrets.json`'dan girilir. Sunucu sertifikası doğrulanır: kurum içi CA kullanılıyorsa bu CA, Burp'ü çalıştıran Java'nın güven deposuna eklenmelidir.
 2. Hedefi Burp proxy'si üzerinden **gezin** (site haritası/geçmişi ambient triyajı ve rol keşfini besler).
 3. **Görev** sekmesinde hedefi ve kontrol modunu seç, ne istediğini yaz (önce bir isteğe sağ tıklayıp **Göreve ekle** de diyebilirsin). Tek tık kampanya için bir isteğe **sağ tık → AppSecHunter →**:
    - **Hepsini Tara — Tam Otomatik** *(önerilen)* — tek onay, sonra kampanya arka planda: oto yetki-matrisi ve AI-çatı parmak izi her zaman; AI yapılandırılmışsa AI site avı ve tek bir birleşik erişim-kontrol koşusu (tek-kimlik IDOR, çapraz-sahip BOLA, zincir BOLA, ajan geçişi).

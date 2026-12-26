@@ -336,7 +336,7 @@ If none is set, the relevant field is simply blank until you fill it in. See `bu
 1. **Settings → API Configuration** — choose provider:
    - **Hosted API (API key)**: pick a **preset** (see the table below) to fill the base URL and the right request format and key header, paste your API key, set the model, click **Test Connection**. **Mask secrets before sending to the cloud** is on by default.
    - **Local LLM**: pick a preset (Ollama `:11434/v1`, LM Studio `:1234/v1`, llama.cpp `:8080/v1`, vLLM `:8000/v1`, LiteLLM `:4000/v1`), refresh models, no key needed.
-   - **Enterprise Gateway** *(advanced)*: OAuth token-exchange (e.g. Keycloak) → your internal LLM gateway. Set the gateway URL and token URL in the panel (or in `secrets.json`).
+   - **Enterprise Gateway** *(advanced)*: OAuth token-exchange (e.g. Keycloak) → your internal LLM gateway. Set the gateway URL and token URL in the panel (or in `secrets.json`). Certificates are verified: an internal CA has to be in the trust store of the Java that runs Burp.
 2. *(optional)* **Settings → Detection Engine → Ambient card** — passive triage and the autonomous hunter are **on by default** *(2026-06-25)*; here you only tune their **budgets** (token / time / concurrency), min score, and router mode. The hunter auto-starts on load — stop it from the **Copilot panel kill switch**.
 3. **Browse the target** through Burp's proxy so requests land in the site map / history (feeds ambient triage and role harvesting).
 4. **Task** tab: pick the target and the control mode, then write what you want tested, or right-click a request → **Add to task** first. Approve, reject or redirect the requests the agent asks about.
@@ -542,6 +542,11 @@ src/main/resources/
 ---
 
 ## 📝 Changelog
+
+### Unreleased — Security fixes
+
+- **Enterprise Gateway now verifies the server certificate.** Before, verification was always skipped, so anyone able to intercept the connection could read the user name, password and client secret. If your gateway or token server uses an internal CA, add that CA to the trust store of the Java that runs Burp; until then the connection is refused, nothing is sent, and the error names the file.
+- **Hostile text can no longer keep the scanner busy.** Reading a model reply, a `Server` header or a progress line now takes time proportional to its length. A reply with more than 500 broken JSON objects gives needs-review instead of a verdict.
 
 ### v2.2 (2026-12-25) — Task conversation · tasks that survive a restart · JavaScript analysis
 

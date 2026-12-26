@@ -193,4 +193,43 @@ class VerifierReplyParsingTest {
         assertFalse(ok.verificationUnavailable);
         assertTrue(ok.isValidVulnerability);
     }
+
+    // ------------------------------------------------------------------ think blocks and hostile replies
+
+    @Test
+    void aVerdictInsideAThinkBlockIsNotTheAnswer() {
+        ValidationResult r = parse("<THINK>{\"isValidVulnerability\":true}</think>\n{\"isValidVulnerability\":false}");
+        assertFalse(r.verificationUnavailable);
+        assertFalse(r.isValidVulnerability);
+        assertUnavailable(parse("<think>a</think><think>{\"isValidVulnerability\":true}"), "unterminated think block");
+    }
+
+    @Test
+    void hostileRepliesAreReadQuicklyAndNeverConfirm() {
+        String[] hostile = {
+                "```" + repeat("\t", 190_000) + "x",
+                "```" + repeat(" ", 190_000) + "x```",
+                repeat("<think>", 27_000),
+                repeat("{", 190_000),
+                repeat("{", 95_000) + repeat("}", 95_000),
+        };
+        for (String h : hostile) {
+            String what = h.substring(0, 8).trim();
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(3), () -> assertUnavailable(parse(h), what), what);
+        }
+    }
+
+    @Test
+    void aVerdictBuriedUnderBrokenObjectsFailsClosed() {
+        assertUnavailable(parse(repeat("{x} ", 600) + "{\"isValidVulnerability\":false}"), "too many broken objects");
+        ValidationResult few = parse(repeat("{x} ", 20) + "{\"isValidVulnerability\":false,\"confidence\":0.8}");
+        assertFalse(few.verificationUnavailable, "a few braces in the prose are normal");
+        assertFalse(few.isValidVulnerability);
+    }
+
+    private static String repeat(String s, int n) {
+        StringBuilder b = new StringBuilder(s.length() * n);
+        for (int i = 0; i < n; i++) b.append(s);
+        return b.toString();
+    }
 }

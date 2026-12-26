@@ -188,6 +188,8 @@ public class GatewayTokenClient {
                 throw new Exception("Keycloak token request failed: " + responseCode + " - " + errorBody);
             }
             
+        } catch (SSLException e) {
+            throw certificateProblem(conn.getURL().getHost(), e);
         } finally {
             conn.disconnect();
         }
@@ -255,6 +257,11 @@ public class GatewayTokenClient {
             result.message = "Connection successful!";
             result.responseTime = System.currentTimeMillis() - startTime;
 
+        } catch (SSLException e) {
+            result.success = false;
+            result.responseTime = System.currentTimeMillis() - startTime;
+            result.message = "SSL/TLS error";
+            result.errorDetails = e.getMessage();
         } catch (Exception e) {
             result.success = false;
             result.responseTime = System.currentTimeMillis() - startTime;
@@ -346,6 +353,8 @@ public class GatewayTokenClient {
             }
             throw new Exception(summarizeGatewayError(responseCode, errorBody));
             
+        } catch (SSLException e) {
+            throw certificateProblem(conn.getURL().getHost(), e);
         } finally {
             conn.disconnect();
         }
@@ -418,13 +427,31 @@ public class GatewayTokenClient {
         RateLimitException(String message) { super(message); }
     }
 
+    /**
+     * A refused certificate, said in a way the user can act on: which host, and where an internal CA has to be
+     * added. Any other TLS failure is passed on as it is. Nothing was sent: the handshake comes first.
+     */
+    static SSLException certificateProblem(String host, SSLException e) {
+        boolean certificate = e instanceof SSLPeerUnverifiedException;
+        Throwable t = e;
+        for (int i = 0; t != null && i < 10; i++, t = t.getCause()) {
+            if (t instanceof java.security.cert.CertificateException) certificate = true;
+        }
+        if (!certificate) return e;
+        String sep = File.separator;
+        return new SSLException("The certificate of " + host + " was not accepted, so nothing was sent. "
+                + "If your organisation signs it with its own CA, add that CA certificate to the trust store of the "
+                + "Java that runs Burp (" + System.getProperty("java.home") + sep + "lib" + sep + "security" + sep
+                + "cacerts) and restart Burp. Details: " + e.getMessage(), e);
+    }
+
     private void configureSslIfNeeded(HttpURLConnection conn) throws Exception {
-        // Enterprise gateway endpoints (Keycloak + the LLM gateway) are often internal,
-        // VPN-only hosts whose TLS certs are signed by a private CA that is NOT in the
-        // JVM truststore -> "PKIX path building failed". Cert verification is therefore
-        // skipped for the Gateway provider only, as an explicit opt-in. This client never
-        // talks to any host other than the configured gateway, so the hosted/local secure
-        // paths are unaffected.
+        // These requests carry the user name, password and client secret, so the certificate is verified
+        // like everywhere else. Skipping it is an explicit opt-in (allowInsecureSsl, off by default); an
+        // internal CA belongs in the trust store of the Java that runs Burp (see certificateProblem).
+        if (!allowInsecureSsl) {
+            return;
+        }
         if (!(conn instanceof HttpsURLConnection)) {
             return;
         }
