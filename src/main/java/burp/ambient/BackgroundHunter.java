@@ -199,9 +199,12 @@ public final class BackgroundHunter {
         boolean tested = false;   // only a hunt that actually ran may mark the endpoint DONE
         boolean putBack = false;  // stopped before it started → back to the queue, untouched
         try {
-            if (stoppedByUser()) { putBack = true; return; }
+            if (paused || stoppedByUser()) { putBack = true; return; } // dispatched just before a pause/stop
             IHttpRequestResponse base = op.toRequestResponse();
-            if (isSignatureOnly(op)) {
+            if (burp.authz.AccessOracle.endsSession(op.path)) {
+                // Replaying a logout ends the session every other campaign is using; nothing to hunt here.
+                if (stdout != null) stdout.println("[hunter] atlandı (oturum-sonlandıran uç): " + op.path);
+            } else if (isSignatureOnly(op)) {
                 // Deterministic signature/misconfig pass is opt-in (default OFF = AI-only). A signature-only
                 // (no-input) endpoint has nothing for the AI playbooks either, so just skip it when off.
                 if (!settings.isHeuristicScanEnabled()) {
@@ -228,9 +231,19 @@ public final class BackgroundHunter {
                 orch.setForceSafeMode(true); // autonomy never more aggressive than a human scan
                 burp.authz.AccessModel am = accessModelFor(op.host); // Faz 3: ground-truth BOLA in ambient
                 if (am != null && am.totalObjects() > 0) orch.setAccessModel(am);
-                orch.huntEndpoint(base, seed, view);
-                aiDown = orch.wasAiUnavailable();
-                tested = !aiDown && !stoppedByUser();
+                // A pause must hold back the hunt that is already running too, not only the next one: the
+                // listener reports "stopped" while the hunter waits, the engine leaves between two requests,
+                // and the endpoint goes back to the queue to be hunted again once the hunter carries on.
+                YieldingListener listener = new YieldingListener(view, this::isPaused);
+                orch.huntEndpoint(base, seed, listener);
+                if (listener.yielded() && !stoppedByUser()) {
+                    putBack = true;
+                    if (stdout != null) stdout.println("[hunter] bekletildi — yarıda bırakıldı, sürdürülünce yeniden denenecek: "
+                            + op.method + " " + op.path);
+                } else {
+                    aiDown = orch.wasAiUnavailable();
+                    tested = !aiDown && !stoppedByUser();
+                }
             }
         } catch (Exception e) {
             if (stderr != null) stderr.println("[hunter] runOne error: " + e.getMessage());

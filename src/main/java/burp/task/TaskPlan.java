@@ -22,6 +22,7 @@ public final class TaskPlan {
     public static List<TaskStep> stepsFor(TaskOptions o) {
         List<TaskStep> plan = new ArrayList<>();
         plan.add(TaskStep.PREPARE);
+        plan.add(TaskStep.CRAWL); // needs the identities; before SURFACE so the targets include what it reaches
         plan.add(TaskStep.SURFACE);
         plan.add(TaskStep.MATRIX);
         plan.add(TaskStep.ACCESS);
@@ -39,7 +40,9 @@ public final class TaskPlan {
      */
     public static String skipReason(TaskStep step, TaskOptions o) {
         boolean ai = o != null && o.aiConfigured;
-        if (!ai && step == TaskStep.AGENT) return "task.skip.noAi";
+        if (!ai && step == TaskStep.AGENT) {
+            return o != null && o.aiUnreachable ? "task.skip.aiUnreachable" : "task.skip.noAi";
+        }
         if (step == TaskStep.HEURISTIC && (o == null || !o.heuristicEnabled)) return "task.skip.heuristicOff";
         return null;
     }

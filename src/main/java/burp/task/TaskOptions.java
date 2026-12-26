@@ -15,10 +15,21 @@ public final class TaskOptions {
     /** The opt-in deterministic module engine is enabled in Settings (and its intrusive tests were confirmed). */
     public final boolean heuristicEnabled;
 
+    /**
+     * A model is configured but the connection check just before the start failed. Then {@link #aiConfigured}
+     * is false (nothing waits minutes on a dead model) and the plan says why the agent will not run.
+     */
+    public final boolean aiUnreachable;
+
     public TaskOptions(boolean testEnvConsent, boolean aiConfigured, boolean heuristicEnabled) {
+        this(testEnvConsent, aiConfigured, heuristicEnabled, false);
+    }
+
+    public TaskOptions(boolean testEnvConsent, boolean aiConfigured, boolean heuristicEnabled, boolean aiUnreachable) {
         this.testEnvConsent = testEnvConsent;
-        this.aiConfigured = aiConfigured;
+        this.aiConfigured = aiConfigured && !aiUnreachable;
         this.heuristicEnabled = heuristicEnabled;
+        this.aiUnreachable = aiUnreachable;
     }
 
     /** The default: read-only, no AI, heuristic layer off. */

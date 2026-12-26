@@ -80,12 +80,35 @@ public class SessionKeeper {
                     + " — manual re-login required.");
             return false;
         }
+        // A stored login is ONE identity's login. Replaying it for any role that looks logged out put the same
+        // account's tokens into every such role: "two users" became one user compared with itself, and the
+        // match was reported as broken access control. A login is used only for the identity it was saved for.
+        if (!belongsTo(p, s)) {
+            if (stdout != null) stdout.println("[SessionKeeper] the login stored for " + host + " belongs to identity '"
+                    + p.roleLabel + "', not '" + s.roleName + "' — not used; manual re-login required.");
+            return false;
+        }
+        Map<String, String> before = s.authTokens == null ? null : new LinkedHashMap<>(s.authTokens);
         if (relogin(s, p) && isAlive(s, sample)) {
             if (stdout != null) stdout.println("[SessionKeeper] re-login OK: " + s.roleName);
             return true;
         }
+        // The refresh did not bring the session back: leave it exactly as it was.
+        if (before == null) {
+            s.authTokens = null;
+        } else {
+            s.authTokens.clear();
+            s.authTokens.putAll(before);
+        }
         if (stdout != null) stdout.println("[SessionKeeper] re-login FAILED: " + s.roleName + " — manual re-login required.");
         return false;
+    }
+
+    /** True when the stored login was saved for this session's identity (its label is the role name). */
+    static boolean belongsTo(LoginProfile p, MultiSessionTester.UserSession s) {
+        if (p == null || s == null || p.roleLabel == null || s.roleName == null) return false;
+        String label = p.roleLabel.trim();
+        return !label.isEmpty() && label.equalsIgnoreCase(s.roleName.trim());
     }
 
     /** Replay the captured login request and harvest the fresh Cookie/token into the session. */

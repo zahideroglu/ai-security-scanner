@@ -1,5 +1,6 @@
 package burp.engine;
 
+import burp.authz.AccessOracle;
 import burp.scan.MethodPolicy;
 
 import java.net.URL;
@@ -80,6 +81,9 @@ public final class AgentRequestGuard {
     private static final String[] OVERRIDE_HEADERS = {
             "x-http-method-override", "x-http-method", "x-method-override" };
 
+    /** Headers some front ends (IIS, Nginx rewrites, Symfony) honour as "route this request to that path". */
+    private static final String[] REWRITE_HEADERS = { "x-original-url", "x-rewrite-url" };
+
     private static final Pattern METHOD_TOKEN = Pattern.compile("[A-Za-z]{1,16}");
     private static final Pattern FORM_METHOD_PARAM = Pattern.compile("(?:^|[&?;])_method=([^&;#\\s]*)");
     private static final Pattern JSON_METHOD_FIELD = Pattern.compile("\"_method\"\\s*:\\s*\"([^\"]*)\"");
@@ -113,6 +117,25 @@ public final class AgentRequestGuard {
         String target = originForm(req.target, baseHost);
         if (target == null) {
             return Decision.deny("istek hedefi başka bir host'a işaret ediyor ya da geçersiz", req.method, "");
+        }
+
+        // A logout is a GET on many sites, so the method rules below would let it through as a "read".
+        // Sending it with a live session ends that session for everything that runs afterwards.
+        if (AccessOracle.endsSession(percentDecoded(pathOf(target)))) {
+            return Decision.deny("oturumu sonlandıran uç (logout vb.) yeniden gönderilmez", req.method, target);
+        }
+        // A URL-rewrite header is where some servers really route the request: it must pass the same host
+        // and session-ending checks as the request line, or it would walk around them.
+        for (String rewrite : req.rewrites) {
+            String rt = originForm(rewrite, baseHost);
+            if (rt == null) {
+                return Decision.deny("URL yeniden yazma başlığı başka bir host'a işaret ediyor ya da geçersiz",
+                        req.method, target);
+            }
+            if (AccessOracle.endsSession(percentDecoded(pathOf(rt)))) {
+                return Decision.deny("URL yeniden yazma başlığı oturumu sonlandıran bir uca (logout vb.) gidiyor",
+                        req.method, target);
+            }
         }
 
         // 2) What the request does: every method the server could act on must be allowed.
@@ -158,6 +181,8 @@ public final class AgentRequestGuard {
         final List<String> hosts = new ArrayList<>();
         /** Upper-cased methods named by an override header or a {@code _method} field. */
         final Set<String> overrides = new LinkedHashSet<>();
+        /** Paths named by a URL-rewrite header: where some servers actually route the request. */
+        final List<String> rewrites = new ArrayList<>();
     }
 
     private static Parsed parse(byte[] raw) {
@@ -198,6 +223,9 @@ public final class AgentRequestGuard {
                 for (String h : OVERRIDE_HEADERS) {
                     if (name.equals(h)) addOverride(p, value);
                 }
+                for (String h : REWRITE_HEADERS) {
+                    if (name.equals(h)) p.rewrites.add(value);
+                }
             }
         }
 
@@ -232,6 +260,36 @@ public final class AgentRequestGuard {
      * The request target in origin-form ("/path?query"), or null when it is not acceptable. An absolute-form
      * target is accepted only when it names the same host as the captured request's Host header.
      */
+    /** The path part of an origin-form target (no query, no fragment). */
+    private static String pathOf(String target) {
+        int end = target.length();
+        int q = target.indexOf('?');
+        int h = target.indexOf('#');
+        if (q >= 0) end = Math.min(end, q);
+        if (h >= 0) end = Math.min(end, h);
+        return target.substring(0, end);
+    }
+
+    /** {@code s} with its %XX escapes decoded once, the way the server will read the path. */
+    private static String percentDecoded(String s) {
+        if (s.indexOf('%') < 0) return s;
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '%' && i + 2 < s.length()) {
+                int hi = Character.digit(s.charAt(i + 1), 16);
+                int lo = Character.digit(s.charAt(i + 2), 16);
+                if (hi >= 0 && lo >= 0) {
+                    sb.append((char) (hi * 16 + lo));
+                    i += 2;
+                    continue;
+                }
+            }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
     private static String originForm(String target, String baseHost) {
         if (target == null || target.isEmpty()) return null;
         if (target.startsWith("/")) {

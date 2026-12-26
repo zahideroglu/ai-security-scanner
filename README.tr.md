@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.1-blue.svg)
+![Version](https://img.shields.io/badge/version-2.2-blue.svg)
 ![Java](https://img.shields.io/badge/Java-8-orange.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Burp Suite](https://img.shields.io/badge/Burp%20Suite-Compatible-red.svg)
@@ -30,6 +30,13 @@ Burp AT bilgileri PortSwigger'ın Aralık 2026 belgelerinden alınmıştır. App
 
 **AppSecHunter**, hızlı ve deterministik bir OWASP tarama motorunu; triyaj, hakemlik (adjudication), erişim-kontrol matrisi ve yerleşik bir güvenlik asistanı için tam bir **ajan-tabanlı AI katmanıyla** birleştiren bir Burp Suite eklentisidir. **Bulut** (OpenAI-uyumlu) veya **yerel** AI modelleriyle (Ollama / LM Studio / llama.cpp) çalışır — böylece trafiğiniz makinenizden çıkmayabilir.
 
+### 🆕 v2.2 ile gelenler
+- **Görev sekmesi artık bir sohbet:** ne test edileceğini yazarsın; ajan site haritasını, Proxy geçmişini, Repeater'ı ve hazır kontrolleri kullanır, riskli istekleri göndermeden önce tam halini gösterip sorar.
+- **Görevler Burp yeniden açılınca geri gelir:** proje başına, şifreli (macOS). Hiçbir şey kendiliğinden çalışmaz, eski onaylar geçmez, 90 gün kullanılmayan görev silinir.
+- **JavaScript analizi ve oturumlu gezinti:** arayüzde görünmeyen API uçlarını, gömülü sırları ve source map'leri bulur.
+- **Yeni beceriler:** API güvenliği ve web cache deception.
+- **Tespit düzeltmeleri:** ayrıntılar [değişiklik günlüğünde](README.md#-changelog) (İngilizce).
+
 Araç, Burp'ün kendi tarayıcısının **iyi yapamadığı** alana odaklanır: **IDOR / BOLA / BAC (kırık erişim kontrolü)**.
 
 > ⚠️ Aktif ve otonom tarama gerçek saldırı istekleri gönderir. **Yalnızca test etmeye yetkili olduğunuz sistemlerde** kullanın.
@@ -41,8 +48,8 @@ Araç, Burp'ün kendi tarayıcısının **iyi yapamadığı** alana odaklanır: 
 Bu, ölçülmüş bir ürün değil, çalışan bir araştırma aracıdır.
 
 - **Doğrulanan:** JDK 8 ile derlenir; birim testleri (`./gradlew test`, JDK 12) saf karar mantığını kapsar (hangi HTTP metodunun gönderilebileceği, WAF devre-kesicisi, erişim-kontrol kapısı, oturum/giriş sayfası tespiti, Türkçe yerel ayar dahil sınıflandırma, "farklı hesap" kanıtı, kimlik bilgisi redaksiyonu).
-- **Doğrulanmayan:** **Tespit kalitesi ölçülmedi.** [`docs/benchmark.md`](docs/benchmark.md) bir puan kartı tanımlar ama koşu geçmişi boştur; precision/recall rakamı yoktur. Her bulguyu doğrulanması gereken bir ipucu olarak ele alın. Kasım 2026 denetim düzeltmeleri birim testlidir, canlı bir hedefe karşı Burp içinde henüz denenmemiştir.
-- **Bilinen sınırlar:** tek-kimlik IDOR yalnız sayısal id değiştirir ve adayı ancak AI onayından sonra raporlar; çapraz-sahip BOLA bir bulguyu ancak iki kimliğin farklı hesap olduğu kanıtlanınca kesinleştirir (pratikte en az iki hesabın login profili gerekir); POST ile okuma yapan API'ler yalnız test-ortamı onayıyla test edilir; çıplak 403 ile engelleyen bir WAF devre-kesici tarafından fark edilmez; ajan istemleri henüz redakte edilmiyor. Enterprise Gateway sağlayıcısı şu haliyle kullanılabilir değildir. Ayrıntı: [README.md](README.md#-status-and-limitations).
+- **Doğrulanmayan:** **Tespit kalitesi ölçülmedi.** [`docs/benchmark.md`](docs/benchmark.md) bir puan kartı tanımlar ama koşu geçmişi boştur; precision/recall rakamı yoktur. Her bulguyu doğrulanması gereken bir ipucu olarak ele alın. v2.2 yalnız yalıtılmış bir Burp Suite Community 2023.3.3'te, küçük deneme sunucularına karşı denendi; Burp Suite Professional'da ve gerçek bir uygulamada denenmedi.
+- **Bilinen sınırlar:** tek-kimlik IDOR yalnız sayısal id değiştirir ve adayı ancak AI onayından sonra raporlar; çapraz-sahip BOLA bir bulguyu ancak iki kimliğin farklı hesap olduğu kanıtlanınca kesinleştirir (pratikte en az iki hesabın login profili gerekir); POST ile okuma yapan API'ler yalnız test-ortamı onayıyla test edilir; çıplak 403 ile engelleyen bir WAF devre-kesici tarafından fark edilmez; sırlar yalnız bulut sağlayıcılarına giden istemlerde maskelenir; küçük yerel modeller (8B) ekili bir açığı bazı denemelerde kaçırıyor; token ya da maliyet kotası yok. Ayrıntı: [README.md](README.md#-status-and-limitations).
 
 ---
 
@@ -85,7 +92,7 @@ Deterministik modüller (opt-in katman): IDOR (A01, yalnız sayısal id), Access
 # JAVA_HOME gerçek bir JDK 8'i göstermeli (sistem JRE'si değil)
 export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Home
 ./gradlew clean jar
-# Çıktı: build/libs/appsechunter-2.1.jar
+# Çıktı: build/libs/appsechunter-2.2.jar
 ```
 
 **Burp'e yükleme:** Extensions → Installed → Add → Extension type: Java → jar'ı seçin.
@@ -103,14 +110,14 @@ export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Hom
    - **Local LLM**: preset seç (Ollama `:11434/v1`, LM Studio `:1234/v1`, llama.cpp `:8080/v1`, vLLM `:8000/v1`, LiteLLM `:4000/v1`), anahtar gerekmez.
    - **Enterprise Gateway** *(gelişmiş)*: OAuth token-exchange (ör. Keycloak) → iç LLM gateway'iniz. Gateway URL ve token URL panelden ya da `secrets.json`'dan girilir.
 2. Hedefi Burp proxy'si üzerinden **gezin** (site haritası/geçmişi ambient triyajı ve rol keşfini besler).
-3. Bir isteğe **sağ tık → AppSecHunter →**:
+3. **Görev** sekmesinde hedefi ve kontrol modunu seç, ne istediğini yaz (önce bir isteğe sağ tıklayıp **Göreve ekle** de diyebilirsin). Tek tık kampanya için bir isteğe **sağ tık → AppSecHunter →**:
    - **Hepsini Tara — Tam Otomatik** *(önerilen)* — tek onay, sonra kampanya arka planda: oto yetki-matrisi ve AI-çatı parmak izi her zaman; AI yapılandırılmışsa AI site avı ve tek bir birleşik erişim-kontrol koşusu (tek-kimlik IDOR, çapraz-sahip BOLA, zincir BOLA, ajan geçişi).
    - **Tara — Sadece bu istek (hızlı)** — seçili istek için hızlı deterministik tarama + AI playbook.
    - **Add Session (rol ekle — opsiyonel)** · **Login isteği olarak kaydet**.
    - **Seçimi açıkla (AI)** · **Bu isteği keşfet (AI)** — Burp AI'daki Explainer/Explore gibi, hedefe istek göndermez. Yanıtta sağ tıkla da çalışır; Scanner bulgusunda **Bu bulguyu incele (AI)** çıkar. Cevap **Copilot** sekmesinde açılır, aynı konuda takip sorusu sorabilirsin. Çevredeki istek/yanıttaki kimlik bilgileri gizlenir; seçtiğin JWT yerelde çözülür.
    - **AI ajan kontrolü** (Ayarlar): **Manuel** her isteği sorar, **Akıllı** *(varsayılan)* okumaları gönderir ve durumu değiştirebilecek her isteği sorar, **Otonom** izin verilen her isteği gönderir. Araç başına onay (modu izle, her zaman sor, sormadan gönder, kapalı) ve efor seviyesi (adım bütçesinin yarısı, kendisi, iki katı) seçilebilir. Onay penceresinde ham isteği görüp **Gönder**, **Bu çalışmada hepsini gönder**, **Reddet** veya **Çalışmayı durdur** dersin. Başlattığın ajan çalışmalarının istekleri yorum ve mavi vurguyla Site map'e eklenir. Arka plan avcısı soru sormaz; onay gerektiren isteği göndermez.
    - **Ajan becerileri**: erişim kontrolü/IDOR, BOLA, iş mantığı, JWT, mass assignment ve çok adımlı zincirlere ek olarak **SSRF** (Burp Pro'da Collaborator ile), **GraphQL**, **OAuth/OpenID**, **dosya yükleme** ve **race condition** (aynı anda en fazla 10 kopya gönderen `send_burst`) becerileri var. Her beceri yalnızca uygun isteklerde çalışır. **Ayarlar → Ajan becerileri** bölümünden kendi `.md` becerilerini bir klasörden yükleyebilir, **Örnek beceri oluştur** ile şablon alabilirsin. Biçim: [docs/skills.md](docs/skills.md).
-4. İlerlemeyi **Detection**'da izle; bulgular **Findings** ve Burp **Issues**'ta; rol × endpoint ızgarası **Yetki Matrisi**'nde; Fırsatlar/asistan **Copilot**'ta.
+4. Bulgular **Bulgular** sekmesinde ve Burp **Issues**'ta. Tam tarama, diğer taramalar, **Yetki Matrisi** ve **Copilot** artık **Gelişmiş** sekmesinin altında.
 
 ---
 
@@ -124,7 +131,8 @@ export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Hom
 
 ## 🔐 Güvenlik ve Gizlilik
 - **Yerel modelle** AI çağrıları yalnızca yapılandırdığınız yerel uç noktaya gider.
-- Hosted sağlayıcıda istemler hedefin istek/yanıt parçalarını içerir; Copilot, PoC ve iş-akışı istemlerinden kimlik bilgileri ayıklanır, ajanın kendi istemleri **henüz ayıklanmıyor**.
+- Hosted sağlayıcıda istemler hedefin istek/yanıt parçalarını içerir; Copilot, PoC ve iş-akışı istemlerinden kimlik bilgileri ayıklanır, ajanınki dahil diğer istemlerde sırları **buluta göndermeden önce maskele** ayarı yer tutucuyla değiştirir. Yerel model ve Enterprise Gateway çağrıları maskelenmez.
+- Görev konuşmaları `~/.appsechunter/tasks` altında şifreli saklanır (anahtar macOS Anahtar Zinciri'nde), 90 gün kullanılmazsa silinir.
 - Sonuçlar yerelde (SQLite) saklanır; API anahtarları ve login profilleri Burp tercihlerinde düz metin tutulur.
 - Aktif taramayı yalnızca **yetkili hedeflerde** çalıştırın.
 

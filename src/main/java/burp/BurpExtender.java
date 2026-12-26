@@ -20,7 +20,7 @@ import burp.ambient.TargetModel;
  * Advanced Burp Suite Extension for AI-Powered Vulnerability Detection
  *
  * @author Zahid Eroglu
- * @version 2.1
+ * @version 2.2
  * @since 2025
  */
 public class BurpExtender implements IBurpExtender, ITab, IHttpListener, 
@@ -34,6 +34,11 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
     
     // UI Components
     private JTabbedPane mainTabbedPane;
+    /** The task screen — the first tab, and where a scan is started and watched. */
+    private ChatPanel chatPanel;
+    private TaskPanel taskPanel;
+    /** Second row of tabs for what is not the task: single-request runs, the matrix grid, the copilot. */
+    private JTabbedPane advancedTabs;
     private DetectionPanel detectionPanel;
     private FindingsPanel globalFindingsPanel;
     private burp.authz.AuthMatrixPanel authMatrixPanel;
@@ -60,16 +65,19 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
     // Extension info
     private static final String EXTENSION_NAME = "AppSecHunter";
     private static final String AUTHOR = "Zahid Eroglu";
-    private static final String VERSION = "2.1";
+    public static final String VERSION = "2.2";
     
     /**
      * Extension entry point
      */
     @Override
-    public void registerExtenderCallbacks(IBurpExtenderCallbacks callbacks) {
+    public void registerExtenderCallbacks(IBurpExtenderCallbacks burpCallbacks) {
         // Save callbacks and helpers. Every component of this extension is handed the WRAPPED callbacks,
         // which tag exactly our own makeHttpRequest calls with the scan-marker header (see TaggingCallbacks).
-        this.callbacks = burp.scan.TaggingCallbacks.wrap(callbacks,
+        // The parameter has its own name on purpose: while it was also called "callbacks" it hid the field
+        // in this method, and the background hunter built here got the unwrapped object — its requests
+        // went out without the marker.
+        this.callbacks = burp.scan.TaggingCallbacks.wrap(burpCallbacks,
                 () -> settingsManager == null ? null : settingsManager.getSettings());
         this.helpers = callbacks.getHelpers();
 
@@ -227,9 +235,11 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
      * Create main UI
      */
     /** Tab order ↔ i18n keys, used both to caption tabs and to re-caption them on a language switch. */
-    private static final String[] TAB_KEYS = {
-        "tab.scanner", "tab.findings", "tab.authmatrix", "tab.copilot", "tab.settings"
-    };
+    private static final String[] TAB_KEYS = { "tab.task", "tab.findings", "tab.advanced", "tab.settings" };
+    private static final int TAB_FINDINGS = 1, TAB_ADVANCED = 2, TAB_SETTINGS = 3;
+    /** The tabs inside "Advanced", in order. */
+    private static final String[] ADVANCED_TAB_KEYS = { "tab.fullscan", "tab.runs", "tab.authmatrix", "tab.copilot" };
+    private static final int ADV_MATRIX = 2, ADV_COPILOT = 3;
 
     private void createUI() {
         // Load the persisted UI language before building any text.
@@ -242,26 +252,20 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
         // Main tabbed pane with modern look
         mainTabbedPane = new JTabbedPane();
         mainTabbedPane.setFont(new Font("Segoe UI", Font.PLAIN, 13));
+        advancedTabs = new JTabbedPane();
 
         // Each tab is built defensively: a single failing panel must NOT abort the whole UI —
         // that would leave Burp with no AppSecHunter tab at all (the symptom we just debugged).
         // On failure the panel is replaced by a visible error placeholder, and the exact cause is
         // logged to BOTH the Output and the Errors panes so it's diagnosable from either one.
 
-        // Scanner tab = unified launcher toolbar + live active-scan run list (formerly two
-        // separate tabs, Scanner + Detection). Every campaign — full-auto, single-request and
-        // whole-domain — is launched from the toolbar here and surfaces as a run in the same list.
+        // Task tab: a conversation with the agent, which has Burp's data and our checks as its tools.
         try {
-            detectionPanel = new DetectionPanel();
-            detectionPanel.setLauncherActions(
-                () -> pickRequestThen(I18n.t("scan.launch.everything"), this::startEverything),
-                () -> pickRequestThen(I18n.t("scan.launch.thisreq"), this::startFullScan),
-                () -> pickRequestThen(I18n.t("scan.launch.domain"), this::startSiteScan)
-            );
-            mainTabbedPane.addTab(I18n.t("tab.scanner"), detectionPanel);
+            chatPanel = new ChatPanel(new ChatHost());
+            mainTabbedPane.addTab(I18n.t("tab.task"), chatPanel);
         } catch (Throwable t) {
-            logUiBuildError("Scanner", t);
-            mainTabbedPane.addTab(I18n.t("tab.scanner"), buildErrorPanel("Scanner", t));
+            logUiBuildError("Task", t);
+            mainTabbedPane.addTab(I18n.t("tab.task"), buildErrorPanel("Task", t));
         }
 
         // Findings tab - single global view of ALL findings (engine, scans, multi-session)
@@ -275,22 +279,47 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             mainTabbedPane.addTab(I18n.t("tab.findings"), buildErrorPanel("Findings", t));
         }
 
-        // Authorization Matrix tab - role × endpoint access-control grid
+        // ---- Advanced: everything that is not the task ---------------------------------------------
+        // Full scan = the fixed, fully automatic run over one target.
+        try {
+            taskPanel = new TaskPanel(new TaskHost());
+            advancedTabs.addTab(I18n.t("tab.fullscan"), taskPanel);
+        } catch (Throwable t) {
+            logUiBuildError("Full scan", t);
+            advancedTabs.addTab(I18n.t("tab.fullscan"), buildErrorPanel("Full scan", t));
+        }
+
+        // Other scans = the launcher for a single request / one domain plus the live run list. The
+        // background hunter and the copilot put their runs here too.
+        try {
+            detectionPanel = new DetectionPanel();
+            detectionPanel.setLauncherActions(
+                null, // a whole-application scan is a task now; it starts from the Task tab
+                () -> pickRequestThen(I18n.t("scan.launch.thisreq"), this::startFullScan),
+                () -> pickRequestThen(I18n.t("scan.launch.domain"), this::startSiteScan)
+            );
+            advancedTabs.addTab(I18n.t("tab.runs"), detectionPanel);
+        } catch (Throwable t) {
+            logUiBuildError("Scanner", t);
+            advancedTabs.addTab(I18n.t("tab.runs"), buildErrorPanel("Scanner", t));
+        }
+
+        // Authorization Matrix - role × endpoint access-control grid, and where identities are managed
         try {
             authMatrixPanel = new burp.authz.AuthMatrixPanel();
             authMatrixPanel.setSessionTester(multiSessionTester); // Faz 4: embedded identity manager
             authMatrixPanel.setLoginAccess(callbacks, helpers, stdout, stderr, settingsManager);
-            mainTabbedPane.addTab(I18n.t("tab.authmatrix"), authMatrixPanel);
+            advancedTabs.addTab(I18n.t("tab.authmatrix"), authMatrixPanel);
         } catch (Throwable t) {
             logUiBuildError("Authorization Matrix", t);
-            mainTabbedPane.addTab(I18n.t("tab.authmatrix"), buildErrorPanel("Authorization Matrix", t));
+            advancedTabs.addTab(I18n.t("tab.authmatrix"), buildErrorPanel("Authorization Matrix", t));
         }
 
-        // Copilot tab - ambient security copilot (opportunities feed + context-aware chat)
+        // Copilot - ambient security copilot (opportunities feed + context-aware chat)
         try {
             assistantPanel = new AssistantPanel(callbacks, aiClient, scanManager, databaseManager,
                     targetModel, opportunityQueue, detectionPanel, settingsManager, stdout, stderr);
-            mainTabbedPane.addTab(I18n.t("tab.copilot"), assistantPanel);
+            advancedTabs.addTab(I18n.t("tab.copilot"), assistantPanel);
             // Feed every confirmed (non-suppressed) finding to the Copilot so it can announce IDOR/BOLA.
             // Field-deref (not a method ref) so it auto-follows the panel rebuilt on a language switch.
             scanManager.setFindingObserver((f, m) -> {
@@ -299,8 +328,11 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             });
         } catch (Throwable t) {
             logUiBuildError("Copilot", t);
-            mainTabbedPane.addTab(I18n.t("tab.copilot"), buildErrorPanel("Copilot", t));
+            advancedTabs.addTab(I18n.t("tab.copilot"), buildErrorPanel("Copilot", t));
         }
+        mainTabbedPane.addTab(I18n.t("tab.advanced"), advancedTabs);
+
+        openSavedTasks(); // after the Findings tab: the tasks' findings go back into it
 
         // Settings tab
         try {
@@ -321,7 +353,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             mainTabbedPane.addTab(I18n.t("tab.settings"), buildErrorPanel("Settings", t));
         }
 
-        // Scanner is the primary interface
+        // The task screen is the primary interface
         if (mainTabbedPane.getTabCount() > 0) {
             mainTabbedPane.setSelectedIndex(0);
         }
@@ -360,11 +392,12 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
 
     /**
      * Apply a language change live (called from SettingsPanel save ONLY when the language actually
-     * changed). The Scanner tab ({@link DetectionPanel}) is fully I18nUI-bound and is referenced by
-     * the background hunter / copilot, so it is NEVER recreated — only re-localized in place (active
-     * runs survive). The other four tabs mix plain {@code I18n.t(...)} literals the relocalize walker
-     * can't reach, so they are disposed (timers) and rebuilt fresh in the new language, re-wired
-     * exactly as in {@link #createUI()}. Findings are carried over to the new panel; copilot/matrix views reset.
+     * changed). The task screen redraws itself in place, so a running task keeps running. The run list
+     * ({@link DetectionPanel}) is fully I18nUI-bound and is referenced by the background hunter / copilot,
+     * so it is NEVER recreated — only re-localized in place (active runs survive). The other panels mix
+     * plain {@code I18n.t(...)} literals the relocalize walker can't reach, so they are disposed (timers)
+     * and rebuilt fresh in the new language, re-wired exactly as in {@link #createUI()}. Findings are
+     * carried over to the new panel; copilot/matrix views reset.
      */
     private void applyLanguage() {
         SwingUtilities.invokeLater(() -> {
@@ -378,22 +411,31 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
 
             final int selected = mainTabbedPane.getSelectedIndex();
 
-            // Findings (tab 1) — dispose old timer, rebuild, re-register as the global sink.
+            if (chatPanel != null) {
+                chatPanel.applyLanguage(); // same instance: conversations keep running
+                if (taskKeeper != null) showKeeping(keeping);
+            }
+            if (taskPanel != null) taskPanel.applyLanguage(); // same instance: a running task keeps running
+
+            // Findings — dispose old timer, rebuild, re-register as the global sink.
             FindingsPanel previousFindings = globalFindingsPanel;
             if (previousFindings != null) previousFindings.cleanup();
             globalFindingsPanel = new FindingsPanel(callbacks, helpers, databaseManager);
             globalFindingsPanel.setAiClient(aiClient);
             globalFindingsPanel.adoptFrom(previousFindings); // keep the engagement's findings on screen
             scanManager.setFindingsPanel(globalFindingsPanel);
-            mainTabbedPane.setComponentAt(1, globalFindingsPanel);
+            mainTabbedPane.setComponentAt(TAB_FINDINGS, globalFindingsPanel);
 
-            // Authorization Matrix (tab 2).
+            // Authorization Matrix (inside Advanced).
             authMatrixPanel = new burp.authz.AuthMatrixPanel();
             authMatrixPanel.setSessionTester(multiSessionTester);
             authMatrixPanel.setLoginAccess(callbacks, helpers, stdout, stderr, settingsManager);
-            mainTabbedPane.setComponentAt(2, authMatrixPanel);
+            advancedTabs.setComponentAt(ADV_MATRIX, authMatrixPanel);
+            synchronized (BurpExtender.this) {
+                if (chatServices != null) chatServices.ops = new burp.task.BurpScanOps(scanManager, helpers, multiSessionTester, authMatrixPanel);
+            }
 
-            // Copilot (tab 3) — stop old refresh timer, rebuild, re-attach the hunter.
+            // Copilot (inside Advanced) — stop old refresh timer, rebuild, re-attach the hunter.
             AssistantPanel previousAssistant = assistantPanel;
             if (previousAssistant != null) previousAssistant.stopRefreshTimer();
             assistantPanel = new AssistantPanel(callbacks, aiClient, scanManager, databaseManager,
@@ -402,18 +444,21 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             assistantPanel.adoptFrom(previousAssistant);
             if (backgroundHunter != null) assistantPanel.setHunter(backgroundHunter);
             assistantPanel.setIntrusiveConsent(this::confirmIntrusiveIfNeeded);
-            mainTabbedPane.setComponentAt(3, assistantPanel);
+            advancedTabs.setComponentAt(ADV_COPILOT, assistantPanel);
 
-            // Settings (tab 4) — rebuild, re-wire its apply hooks.
+            // Settings — rebuild, re-wire its apply hooks.
             settingsPanel = new SettingsPanel(callbacks, helpers, scanManager, aiClient,
                     databaseManager, settingsManager, stdout, stderr);
             settingsPanel.setAmbientApplyHook(this::applyAmbientToggles);
             settingsPanel.setLanguageApplyHook(this::applyLanguage);
-            mainTabbedPane.setComponentAt(4, settingsPanel);
+            mainTabbedPane.setComponentAt(TAB_SETTINGS, settingsPanel);
 
             // Re-caption tabs + restore the previously selected tab.
             for (int i = 0; i < TAB_KEYS.length && i < mainTabbedPane.getTabCount(); i++) {
                 mainTabbedPane.setTitleAt(i, I18n.t(TAB_KEYS[i]));
+            }
+            for (int i = 0; i < ADVANCED_TAB_KEYS.length && i < advancedTabs.getTabCount(); i++) {
+                advancedTabs.setTitleAt(i, I18n.t(ADVANCED_TAB_KEYS[i]));
             }
             if (selected >= 0 && selected < mainTabbedPane.getTabCount()) {
                 mainTabbedPane.setSelectedIndex(selected);
@@ -488,13 +533,19 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             JMenu menu = new JMenu("AppSecHunter");
             boolean aiOn = isAiConfigured();
 
+            // Give the request to the agent; the user says what to do with it.
+            JMenuItem toChat = new JMenuItem(I18n.t("menu.chat"));
+            toChat.setToolTipText(I18n.t("menu.chat.tip"));
+            toChat.addActionListener(e -> attachToChat(invocation.getSelectedMessages()));
+            menu.add(toChat);
+
             // 1) THE button: run every campaign in the background with a single confirm.
             JMenuItem everything = new JMenuItem(I18n.t("menu.everything"));
             everything.setToolTipText(I18n.t("menu.everything.tip")
                     + (aiOn ? I18n.t("menu.everything.tip.ai") : I18n.t("menu.everything.tip.noai")));
             everything.addActionListener(e -> {
                 IHttpRequestResponse[] messages = invocation.getSelectedMessages();
-                if (messages != null && messages.length > 0) startEverything(messages[0]);
+                if (messages != null && messages.length > 0) offerTask(messages[0]);
             });
             menu.add(everything);
 
@@ -613,7 +664,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             }
             AssistantPanel ap = assistantPanel;
             if (ap == null) return;
-            mainTabbedPane.setSelectedComponent(ap);
+            showAdvanced(ap);
             ap.startTask(title, prompt);
         });
     }
@@ -676,7 +727,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
         String url = helpers.analyzeRequest(message).getUrl().toString();
         boolean aiOn = isAiConfigured();
         SwingUtilities.invokeLater(() -> {
-            mainTabbedPane.setSelectedComponent(detectionPanel);
+            showAdvanced(detectionPanel);
             // Deterministic module scan is opt-in (default OFF — it is the WAF-tripping probe barrage);
             // default scan is AI-only.
             if (settingsManager.getSettings().isHeuristicScanEnabled()) {
@@ -701,7 +752,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
         }
         String host = helpers.analyzeRequest(message).getUrl().getHost();
         SwingUtilities.invokeLater(() -> {
-            mainTabbedPane.setSelectedComponent(detectionPanel);
+            showAdvanced(detectionPanel);
             if (settingsManager.getSettings().isHeuristicScanEnabled()) {
                 scanManager.runSiteScan(message, detectionPanel.beginSite(host + " (site+history)"));
             } else {
@@ -773,114 +824,424 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
         dialog.setVisible(true);
     }
 
-    /** True if an AI endpoint is configured (so AI passes can be chained silently). */
+    /**
+     * True if the settings hold what a call to the selected provider needs: URL, model and, where the
+     * provider requires one, a key (its presence only). Says nothing about whether the model answers — that
+     * is {@link #aiReadiness}'s connection check.
+     */
     private boolean isAiConfigured() {
         try {
-            Settings s = settingsManager.getSettings();
-            return s != null && s.getApiUrl() != null && !s.getApiUrl().trim().isEmpty();
+            return burp.task.AiReadiness.assess(settingsManager.getSettings()).configured();
         } catch (Exception e) {
             return false;
         }
     }
 
-    /**
-     * One-click "everything": after a single consolidated authorization confirm, launch every
-     * campaign in the background — this request (deterministic + AI), whole site + proxy history,
-     * the autonomous authorization matrix, and (when AI is configured) AI surface discovery plus
-     * the ground-truth & agentic BOLA/BAC scenario hunts. Each campaign
-     * gets its own live Detection sub-tab. Few foreground clicks, lots of background work.
-     */
-    /** Launch a single-target run wired so its tab's ↻ re-fires the same scan into a fresh tab. */
-    private void rerunnableSingle(String title, IHttpRequestResponse seed,
-                                  java.util.function.BiConsumer<IHttpRequestResponse, DetectionRunView> scan) {
-        DetectionRunView v = detectionPanel.beginSingle(title);
-        v.setRerunAction(() -> rerunnableSingle(title, seed, scan));
-        scan.accept(seed, v);
+    /** The task screen's AI connection check and its short-lived cache (keyed to the current settings). */
+    private final burp.task.AiReadiness aiReadiness = new burp.task.AiReadiness(
+            () -> burp.task.AiReadiness.probeSettings(settingsManager.getSettings(), burp.task.AiReadiness.PROBE_TIMEOUT_S),
+            () -> burp.task.AiReadiness.secretsOf(settingsManager.getSettings()));
+
+    // ================================================================== the task screen
+
+    /** Show {@code inner} (one of the Advanced tabs). EDT only. */
+    private void showAdvanced(Component inner) {
+        if (mainTabbedPane == null || advancedTabs == null || inner == null) return;
+        if (advancedTabs.indexOfComponent(inner) < 0) return;
+        mainTabbedPane.setSelectedComponent(advancedTabs);
+        advancedTabs.setSelectedComponent(inner);
     }
 
-    /** Launch a whole-site run wired so its tab's ↻ re-fires the same scan into a fresh tab. */
-    private void rerunnableSite(String title, IHttpRequestResponse seed,
-                                java.util.function.BiConsumer<IHttpRequestResponse, DetectionRunView> scan) {
-        DetectionRunView v = detectionPanel.beginSite(title);
-        v.setRerunAction(() -> rerunnableSite(title, seed, scan));
-        scan.accept(seed, v);
-    }
-
-    private void startEverything(IHttpRequestResponse seed) {
-        if (!confirmSeedScope(seed)) return;
-        final boolean aiOn = isAiConfigured();
-        final boolean heuristicOn = settingsManager.getSettings().isHeuristicScanEnabled();
-        // The confirmation lists exactly what this click will run under the current settings — it used to
-        // list a fixed set, including runs that would not happen and leaving out one that would.
-        StringBuilder plan = new StringBuilder(I18n.t("dialog.everything.intro")).append("\n");
-        if (heuristicOn) plan.append(I18n.t("dialog.everything.line.det")).append("\n");
-        else if (aiOn) plan.append(I18n.t("dialog.everything.line.sitehunt")).append("\n");
-        plan.append(I18n.t("dialog.everything.line.authmatrix")).append("\n");
-        plan.append(I18n.t("dialog.everything.line.aifw")).append("\n");
-        plan.append(I18n.t(aiOn ? "dialog.everything.line.access" : "dialog.everything.line.noai")).append("\n");
-        plan.append("\n").append(I18n.t("dialog.everything.warning"))
-            .append("\n\n").append(I18n.t("dialog.common.proceed"));
-        int r = JOptionPane.showConfirmDialog(mainTabbedPane, plan.toString(),
-                I18n.t("dialog.everything.title"), JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
-        if (r != JOptionPane.YES_OPTION) {
-            stdout.println("[*] Tam otomatik tarama iptal edildi.");
-            return;
-        }
-        // With the heuristic layer on, this campaign runs the deterministic engine, whose intrusive tests
-        // (brute force, file upload, active SSRF) need the same per-scan confirmation as every other entry.
-        if (heuristicOn && !confirmIntrusiveIfNeeded()) {
-            stdout.println("[*] Tam otomatik tarama iptal (agresif test onayı reddedildi)");
-            return;
-        }
-
-        // Faz 4: aggression is opt-in. Mutating (PUT/DELETE/POST) tests run ONLY after an explicit
-        // test-environment affirmation; otherwise the campaign still runs but in safe/read-only mode.
-        final boolean aggressive = confirmTestEnvironment();
-        stdout.println("[*] Tarama modu: " + (aggressive
-                ? "AGRESİF (durum-değiştiren açık, test ortamı onaylandı)"
-                : "GÜVENLİ (salt-okunur / yalnız GET-HEAD-OPTIONS)"));
-
-        final String url = helpers.analyzeRequest(seed).getUrl().toString();
-        final String host = helpers.analyzeRequest(seed).getUrl().getHost();
+    /** Right-click → "scan everything": open the task screen with this request as the starting point. */
+    private void offerTask(IHttpRequestResponse seed) {
         SwingUtilities.invokeLater(() -> {
-            mainTabbedPane.setSelectedComponent(detectionPanel);
-
-            // Default is AI-only; the deterministic module engine (the WAF-tripping probe barrage) runs
-            // ONLY when explicitly enabled in Settings.
-            final boolean heuristic = settingsManager.getSettings().isHeuristicScanEnabled();
-
-            // Each run is wired so its tab's ↻ button re-fires that exact campaign into a fresh tab.
-            // This exact request — deterministic engine (opt-in). The seed's AI pentester is NOT launched
-            // separately here: the whole-site hunt below already covers the seed endpoint (it was a
-            // redundant concurrent run). The seed-only AI pentester stays on the "Sadece bu istek" menu.
-            if (heuristic) rerunnableSingle(url, seed, (s, v) -> scanManager.runActiveScan(s, v));
-
-            // Whole site + proxy history: deterministic (opt-in) OR agentic AI site hunt (default)
-            if (heuristic) rerunnableSite(host + " (site+history)", seed, (s, v) -> scanManager.runSiteScan(s, v));
-            else if (aiOn) rerunnableSite(host + " (site+history · AI)", seed, (s, v) -> scanManager.runSiteHunt(s, "both", v));
-
-            // Autonomous authorization matrix (roles: manual sessions + login-profiles + validated history)
-            rerunnableSite(host + " (oto yetki matrisi)", seed,
-                    (s, v) -> scanManager.runAutoAuthMatrix(s, "both", aggressive, multiSessionTester, authMatrixPanel, v));
-
-            // AI-application framework exposure fingerprint (Langflow/Flowise/LangServe/Ollama) —
-            // once per host, safe benign GETs; deterministic so it runs with or without AI configured.
-            rerunnableSite(host + " (AI uygulama yüzeyi)", seed,
-                    (s, v) -> scanManager.runAiFrameworkProbe(s, v));
-
-            if (aiOn) {
-                // Merged BOLA/BAC: ownership-model + negative-control ground-truth, the AI-driven
-                // cross-owner/multi-step agent, AND AI surface discovery — all over ONE shared AccessModel.
-                // (Was 3 separate concurrent campaigns that each rebuilt harvest+validate+AccessModel and
-                // hammered the host 3×.) Mutating cross-owner / write-IDOR tests run ONLY when the test
-                // environment was affirmed (aggressive); read-only cross-owner BOLA always runs. The old
-                // standalone "AI yüzey keşfi" / "agentic BOLA/BAC" runs stay reachable via their own reruns.
-                rerunnableSite(host + " (BOLA/BAC)", seed,
-                        (s, v) -> scanManager.runScenarioAccessHunt(s, aggressive, multiSessionTester, v, true));
+            if (taskPanel == null || seed == null) return;
+            showAdvanced(taskPanel);
+            boolean inScope;
+            String label;
+            try {
+                java.net.URL u = helpers.analyzeRequest(seed).getUrl();
+                label = targetLabel(u.getProtocol(), u.getHost(), u.getPort());
+                inScope = callbacks.isInScope(u);
+            } catch (Exception e) {
+                stderr.println("[!] Görev hedefi okunamadı: " + e.getMessage());
+                return;
+            }
+            if (!taskPanel.offer(new TaskPanel.Target(label, seed, inScope))) {
+                JOptionPane.showMessageDialog(mainTabbedPane, I18n.t("task.ui.busy"),
+                        "AppSecHunter", JOptionPane.INFORMATION_MESSAGE);
             }
         });
-        stdout.println("[*] FULL AUTO scan launched for " + host
-                + (settingsManager.getSettings().isHeuristicScanEnabled() ? " (AI + deterministic)" : " (AI-only)"));
+    }
+
+    /** "host" or "host:port" — the port only when it is not the scheme's own. */
+    static String targetLabel(String protocol, String host, int port) {
+        boolean https = "https".equalsIgnoreCase(protocol);
+        boolean defaultPort = port <= 0 || (https && port == 443) || (!https && port == 80);
+        return defaultPort ? host : host + ":" + port;
+    }
+
+    /** At most this many requests join one message; a whole site map selection is a scan, not an attachment. */
+    private static final int MAX_ATTACH = 10;
+
+    /** EDT. */
+    private void attachToChat(IHttpRequestResponse[] messages) {
+        if (messages == null || messages.length == 0 || chatPanel == null) return;
+        if (afterRestore != null) { // the saved tasks still have to say which "a…" ids are taken
+            afterRestore.add(() -> attachToChat(messages));
+            return;
+        }
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < messages.length && i < MAX_ATTACH; i++) {
+            if (messages[i] == null || messages[i].getRequest() == null) continue;
+            text.append('@').append(chatServices().attach(messages[i])).append(' ');
+            try {
+                IRequestInfo info = helpers.analyzeRequest(messages[i]);
+                String path = info.getUrl().getPath();
+                text.append('(').append(info.getMethod()).append(' ').append(info.getUrl().getHost())
+                        .append(path.length() > 80 ? path.substring(0, 80) + "…" : path).append(") ");
+            } catch (Exception ignore) { }
+        }
+        if (text.length() == 0) return;
+        mainTabbedPane.setSelectedComponent(chatPanel);
+        chatPanel.attach(text.toString());
+    }
+
+    private burp.chat.TaskKeeper taskKeeper;
+    private volatile boolean unloading;
+    /** What waits for the saved tasks; null when they are there (or there is nothing to wait for). EDT only. */
+    private java.util.List<Runnable> afterRestore;
+
+    /** Bring back the tasks of this Burp project and keep them from now on. */
+    private void openSavedTasks() {
+        if (chatPanel == null) return;
+        java.io.File dir = new java.io.File(System.getProperty("user.home"), ".appsechunter" + java.io.File.separator + "tasks");
+        final ChatHost host = new ChatHost();
+        afterRestore = new java.util.ArrayList<>();
+        burp.chat.TaskKeeper keeper = new burp.chat.TaskKeeper(dir, new burp.chat.TaskKeeper.Seal() {
+            @Override public byte[] seal(byte[] plain) throws Exception { return credentialStore.seal(plain); }
+            @Override public byte[] open(byte[] sealed) throws Exception { return credentialStore.open(sealed); }
+        }, () -> BurpProject.await(60_000, () -> unloading), stderr::println);
+        taskKeeper = keeper;
+        showKeeping(null);
+        keeper.start(host::create, tasks -> SwingUtilities.invokeLater(() -> {
+            chatPanel.restore(tasks);
+            for (burp.chat.Conversation c : tasks) {
+                for (burp.chat.Entry e : c.entries()) {
+                    if (e.finding != null && globalFindingsPanel != null) globalFindingsPanel.addFinding(e.finding, exchangeOf(e.finding));
+                }
+            }
+            java.util.List<Runnable> waiting = afterRestore;
+            afterRestore = null;
+            for (Runnable r : waiting) r.run();
+        }), problem -> SwingUtilities.invokeLater(() -> showKeeping(problem)));
+    }
+
+    private burp.chat.TaskKeeper.Problem keeping;
+
+    private void showKeeping(burp.chat.TaskKeeper.Problem problem) {
+        keeping = problem;
+        chatPanel.setKeepNote(problem == null ? I18n.t("chat.keep.ok", burp.chat.TaskKeeper.KEEP_DAYS)
+                : I18n.t("chat.keep." + problem.name().toLowerCase(java.util.Locale.ROOT)), problem != null);
+    }
+
+    /** The request that shows a finding, from its own proof steps. */
+    private static IHttpRequestResponse exchangeOf(Finding f) {
+        for (burp.report.ReproStep s : f.getReproSteps()) {
+            if (s.getRole() != burp.report.ReproStep.Role.ATTACK || !s.hasRequest()) continue;
+            burp.spec.SyntheticHttpRequestResponse rr = new burp.spec.SyntheticHttpRequestResponse(s.getRequest(),
+                    burp.chat.BurpChatEnv.service(s.getHost(), s.getPort(), s.isHttps()));
+            rr.setResponse(s.getResponse());
+            return rr;
+        }
+        return null;
+    }
+
+    private burp.chat.BurpChatEnv.Services chatServices;
+
+    /** What the agent's tools stand on; one for all conversations. */
+    private synchronized burp.chat.BurpChatEnv.Services chatServices() {
+        if (chatServices == null) {
+            burp.chat.BurpChatEnv.Services x = new burp.chat.BurpChatEnv.Services();
+            x.callbacks = callbacks;
+            x.helpers = helpers;
+            x.settings = settingsManager::getSettings;
+            x.scans = scanManager;
+            x.ops = new burp.task.BurpScanOps(scanManager, helpers, multiSessionTester, authMatrixPanel);
+            x.sessions = multiSessionTester;
+            x.requests = new burp.ai.AITestingAgent(callbacks, helpers, aiClient, stdout, stderr);
+            x.verifier = new burp.ai.AIFalsePositiveFilter(aiClient, helpers, stdout, stderr);
+            x.seeds = host -> {
+                for (TaskPanel.Target t : new TaskHost().targets()) {
+                    if (t.seed != null && burp.chat.BurpChatEnv.hostMatches(t.seed.getHttpService(), host)) return t.seed;
+                }
+                return null;
+            };
+            x.findings = () -> globalFindingsPanel == null ? new java.util.ArrayList<Finding>() : globalFindingsPanel.getFindings();
+            x.busy = this::holdHunter;
+            chatServices = x;
+        }
+        return chatServices;
+    }
+
+    private int chatsWorking;
+    private boolean hunterHeld;
+
+    /** The background hunter shares the model and the request budget, so it waits while a conversation works. */
+    private synchronized void holdHunter(boolean on) {
+        burp.ambient.BackgroundHunter hunter = backgroundHunter;
+        chatsWorking = Math.max(0, chatsWorking + (on ? 1 : -1));
+        if (hunter == null) return;
+        if (on && chatsWorking == 1 && hunter.isRunning() && !hunter.isPaused()) {
+            hunter.pause();
+            hunterHeld = true;
+        } else if (chatsWorking == 0 && hunterHeld) {
+            hunterHeld = false;
+            if (hunter.isRunning()) hunter.resume();
+        }
+    }
+
+    private final java.util.concurrent.atomic.AtomicInteger chatSeq = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** What the conversation screen asks of the extension. */
+    private final class ChatHost implements ChatPanel.Host {
+
+        @Override public void changed(burp.chat.Conversation c) { if (taskKeeper != null) taskKeeper.changed(c); }
+        @Override public void deleted(burp.chat.Conversation c) { if (taskKeeper != null) taskKeeper.forget(c); }
+
+        @Override public burp.chat.Conversation create() {
+            Settings s = settingsManager.getSettings();
+            burp.chat.Conversation c = new burp.chat.Conversation(this::ask,
+                    new burp.chat.BurpChatEnv(chatServices(), "chat-" + chatSeq.incrementAndGet()), CHAT_CONTEXT_CHARS,
+                    Math.max(120, s.getAgentTurnTimeoutSec()));
+            c.setMode(s.getAgentControlMode());
+            return c;
+        }
+
+        /** One model call. The agent's small per-step token limit would cut an answer short, hence the floor. */
+        private String ask(java.util.List<AiApiClient.Message> messages) throws Exception {
+            Settings s = settingsManager.getSettings();
+            try {
+                return aiClient.chatCompletion(messages, 0.3, Math.max(CHAT_REPLY_TOKENS, s.getEngineMaxTokens()), s.getAgentModel(), 1)
+                        .getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "");
+            } catch (Exception e) {
+                String m = String.valueOf(e.getMessage()).toLowerCase(java.util.Locale.ROOT);
+                if (m.contains("429") || m.contains("too many requests") || m.contains("rate limit") || m.contains("meşgul")) {
+                    throw new burp.chat.ChatModel.Busy(e.getMessage());
+                }
+                throw e;
+            }
+        }
+
+        @Override public java.util.List<TaskPanel.Target> targets() { return new TaskHost().targets(); }
+        @Override public String aiProblem() { return isAiConfigured() ? null : I18n.t("chat.ai.missing"); }
+        @Override public java.util.List<String> skills() {
+            java.util.List<String> out = new java.util.ArrayList<>();
+            for (burp.playbook.Playbook p : burp.playbook.PlaybookLibrary.load(settingsManager.getSettings(), null).all()) out.add(p.id);
+            return out;
+        }
+        @Override public boolean confirmTestEnvironment() { return BurpExtender.this.confirmTestEnvironment(); }
+        @Override public void openFindings() { new TaskHost().openFindings(); }
+        @Override public void openSettings() { new TaskHost().openSettings(); }
+        @Override public void openFullScan() { if (taskPanel != null) showAdvanced(taskPanel); }
+
+        @Override public void sendToRepeater(String target, byte[] request, String name) {
+            if (request == null) return;
+            // The conversation may have moved to another host since: the request itself names where it belongs.
+            for (String h : helpers.analyzeRequest(request).getHeaders()) {
+                if (h.regionMatches(true, 0, "host:", 0, 5)) target = h.substring(5).trim();
+            }
+            if (target == null || target.trim().isEmpty()) return;
+            for (TaskPanel.Target t : targets()) {
+                if (t.seed == null || !burp.chat.BurpChatEnv.hostMatches(t.seed.getHttpService(), target)) continue;
+                IHttpService svc = t.seed.getHttpService();
+                callbacks.sendToRepeater(svc.getHost(), svc.getPort(), "https".equalsIgnoreCase(svc.getProtocol()), request, name);
+                return;
+            }
+            // A restored task's host may have no traffic in this Burp. The scheme is then a guess the user can see.
+            String[] hp = target.split(":", 2);
+            int port = hp.length == 2 && hp[1].matches("\\d{1,5}") ? Integer.parseInt(hp[1]) : 443;
+            callbacks.sendToRepeater(hp[0], port, port != 80, request, name);
+        }
+    }
+
+    /** About 12 000 tokens of conversation: fits the smaller local models as well. */
+    private static final int CHAT_CONTEXT_CHARS = 48_000;
+    private static final int CHAT_REPLY_TOKENS = 1500;
+
+    /** What the full-scan screen asks of the extension. */
+    private final class TaskHost implements TaskPanel.Host {
+
+        /** How many of a host's newest requests are looked at to find a good starting request. */
+        private static final int SEED_LOOKBACK = 40;
+        private static final int MAX_TARGETS = 30;
+
+        /**
+         * One entry per host in the Proxy history. The starting request is the host's newest plain read
+         * that was answered 2xx; failing that, its newest request. In-scope hosts come first.
+         */
+        @Override public java.util.List<TaskPanel.Target> targets() {
+            IHttpRequestResponse[] history = callbacks.getProxyHistory();
+            java.util.Map<String, IHttpRequestResponse> newest = new java.util.LinkedHashMap<>();
+            java.util.Map<String, IHttpRequestResponse> good = new java.util.HashMap<>();
+            java.util.Map<String, Integer> looked = new java.util.HashMap<>();
+            java.util.Map<String, java.net.URL> roots = new java.util.HashMap<>();
+            if (history != null) {
+                for (int i = history.length - 1; i >= 0; i--) {
+                    IHttpRequestResponse item = history[i];
+                    if (item == null || item.getRequest() == null) continue;
+                    IHttpService svc = item.getHttpService();
+                    if (svc == null || svc.getHost() == null) continue;
+                    String label = targetLabel(svc.getProtocol(), svc.getHost(), svc.getPort());
+                    if (!newest.containsKey(label)) {
+                        if (newest.size() >= MAX_TARGETS) continue;
+                        newest.put(label, item);
+                        try {
+                            roots.put(label, new java.net.URL(svc.getProtocol(), svc.getHost(), svc.getPort(), "/"));
+                        } catch (Exception ignore) { }
+                    }
+                    if (good.containsKey(label)) continue;
+                    int n = looked.containsKey(label) ? looked.get(label) : 0;
+                    if (n >= SEED_LOOKBACK) continue;
+                    looked.put(label, n + 1);
+                    try {
+                        byte[] resp = item.getResponse();
+                        if (resp == null) continue;
+                        String method = helpers.analyzeRequest(item).getMethod();
+                        int status = helpers.analyzeResponse(resp).getStatusCode();
+                        if (burp.scan.MethodPolicy.isSafeRead(method) && status >= 200 && status < 300) {
+                            good.put(label, item);
+                        }
+                    } catch (Exception ignore) { }
+                }
+            }
+            java.util.List<TaskPanel.Target> in = new java.util.ArrayList<>();
+            java.util.List<TaskPanel.Target> out = new java.util.ArrayList<>();
+            for (java.util.Map.Entry<String, IHttpRequestResponse> e : newest.entrySet()) {
+                IHttpRequestResponse seed = good.containsKey(e.getKey()) ? good.get(e.getKey()) : e.getValue();
+                boolean inScope = false;
+                try {
+                    java.net.URL root = roots.get(e.getKey());
+                    inScope = root != null && callbacks.isInScope(root);
+                } catch (Exception ignore) { }
+                (inScope ? in : out).add(new TaskPanel.Target(e.getKey(), seed, inScope));
+            }
+            in.addAll(out);
+            return in;
+        }
+
+        @Override public TaskPanel.Facts facts() {
+            Settings s = settingsManager.getSettings();
+            int profiles = 0, sessions = 0;
+            try { profiles = s.getLoginProfiles().size(); } catch (Exception ignore) { }
+            try { sessions = multiSessionTester == null ? 0 : multiSessionTester.getSessions().size(); } catch (Exception ignore) { }
+            burp.task.AiReadiness.Config ai = burp.task.AiReadiness.assess(s);
+            burp.task.AiReadiness.Probe probe = ai.configured()
+                    ? aiReadiness.fresh(burp.task.AiReadiness.fingerprint(s)) : null;
+            return new TaskPanel.Facts(profiles, sessions, ai.configured() ? aiLabel(s) : null,
+                    s.isHeuristicScanEnabled(), ai.missing, probe);
+        }
+
+        /** One connection check for the current settings (or their fresh result). Off the EDT only. */
+        @Override public burp.task.AiReadiness.Probe checkAi(boolean force) {
+            Settings s = settingsManager.getSettings();
+            if (!burp.task.AiReadiness.assess(s).configured()) return null;
+            return aiReadiness.check(burp.task.AiReadiness.fingerprint(s), force);
+        }
+
+        /**
+         * The confirmations a task still needs, then the task itself — not started. The start card already
+         * states the plan and the mode, so a read-only task on an in-scope host asks nothing more. What can
+         * do harm keeps its own explicit question: a host outside Burp's scope, the intrusive heuristic
+         * tests, and sending state-changing requests.
+         */
+        @Override public burp.task.ScanTask prepare(TaskPanel.Target target, boolean testEnv,
+                                                    burp.task.TaskListener listener) {
+            final IHttpRequestResponse seed = target.seed;
+            if (seed == null) return null;
+            final Settings s = settingsManager.getSettings();
+            final boolean heuristicOn = s.isHeuristicScanEnabled();
+            // The screen has just checked the connection (off the EDT); read that result before any dialog,
+            // so a slow answer to a question cannot let it go stale.
+            final boolean aiConfigured = isAiConfigured();
+            final burp.task.AiReadiness.Probe probe = aiConfigured
+                    ? aiReadiness.fresh(burp.task.AiReadiness.fingerprint(s)) : null;
+            burp.task.TaskOptions options = burp.task.TaskGate.decide(new burp.task.TaskGate.Consents() {
+                @Override public boolean scope() { return confirmSeedScope(seed); }
+
+                @Override public boolean intrusive() {
+                    if (confirmIntrusiveIfNeeded()) return true;
+                    stdout.println("[*] Görev başlatılmadı (agresif test onayı reddedildi)");
+                    return false;
+                }
+
+                @Override public boolean testEnvironment() {
+                    if (confirmTestEnvironment()) return true;
+                    stdout.println("[*] Görev başlatılmadı (test ortamı onayı reddedildi)");
+                    return false;
+                }
+            }, testEnv, heuristicOn, aiConfigured, probe);
+            if (options == null) return null;
+            if (options.aiUnreachable) {
+                stdout.println("[*] AI modeline ulaşılamadı (" + probe.category + "): ajan adımı çalışmayacak");
+            }
+            stdout.println("[*] Görev: " + target.label + " · " + (testEnv
+                    ? "TEST ORTAMI (durum-değiştiren istekler açık)"
+                    : "SALT-OKUNUR (yalnız GET/HEAD/OPTIONS)"));
+            return new burp.task.ScanTask(new burp.task.TaskContext(seed, options),
+                    new burp.task.ScanStepExecutor(new burp.task.BurpScanOps(
+                            scanManager, helpers, multiSessionTester, authMatrixPanel)),
+                    yieldHunterTo(listener), stderr);
+        }
+
+        /**
+         * One thing at a time: the autonomous background hunter shares the AI model and the request budget
+         * with the task, so it waits while a task runs and carries on when the task ends. A hunter the user
+         * already paused or switched off is left exactly as it was.
+         */
+        private burp.task.TaskListener yieldHunterTo(burp.task.TaskListener listener) {
+            final burp.ambient.BackgroundHunter hunter = backgroundHunter;
+            if (hunter == null || !hunter.isRunning() || hunter.isPaused()) return listener;
+            hunter.pause();
+            stdout.println("[*] Otonom avcı görev bitene kadar bekletildi");
+            return burp.task.TaskListeners.thenRun(listener, () -> {
+                if (hunter.isRunning()) {
+                    hunter.resume();
+                    stdout.println("[*] Otonom avcı kaldığı yerden sürüyor");
+                }
+            });
+        }
+
+        @Override public void openFindings() {
+            if (globalFindingsPanel != null) mainTabbedPane.setSelectedComponent(globalFindingsPanel);
+        }
+
+        @Override public int sendToRepeater(Finding finding) {
+            FindingsPanel fp = globalFindingsPanel;
+            return FindingsPanel.openInRepeater(callbacks, finding, fp == null ? null : fp.requestResponseOf(finding));
+        }
+
+        @Override public void copyToClipboard(String text) {
+            java.awt.datatransfer.StringSelection sel = new java.awt.datatransfer.StringSelection(text == null ? "" : text);
+            java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().setContents(sel, null);
+        }
+
+        /** The Findings tab's own confirmation and marking, so both views agree on what is a false positive. */
+        @Override public boolean markFalsePositive(Finding finding) {
+            FindingsPanel fp = globalFindingsPanel;
+            return fp != null && fp.confirmAndMarkFalsePositive(finding, taskPanel);
+        }
+
+        @Override public void openIdentities() { showAdvanced(authMatrixPanel); }
+
+        @Override public void openSettings() {
+            if (settingsPanel != null) mainTabbedPane.setSelectedComponent(settingsPanel);
+        }
+    }
+
+    /** "local · model", "gateway · model" or "vendor · model" — which model a task would talk to. */
+    private static String aiLabel(Settings s) {
+        return burp.task.AiReadiness.label(s);
     }
 
     /** Faz 4: explicit test-environment affirmation before sending mutating (PUT/DELETE/POST) requests. */
@@ -1142,6 +1503,12 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             // Tell every running scan to stop at its next check. Unloading used to stop only the ambient
             // hunter; campaign threads kept sending requests after the extension was gone.
             burp.engine.RunControl.stopAll();
+
+            unloading = true;
+            // Stops the conversations' work and saves them; closing them afterwards would lose what is not saved.
+            if (taskKeeper != null && chatPanel != null) taskKeeper.close(chatPanel.conversations());
+            if (chatPanel != null) chatPanel.dispose();
+            if (taskPanel != null) taskPanel.dispose();
 
             // Stop ambient hunter + triage worker
             if (backgroundHunter != null) {

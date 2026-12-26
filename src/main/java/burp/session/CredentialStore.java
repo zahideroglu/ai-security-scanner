@@ -32,7 +32,7 @@ public class CredentialStore {
 
     private final IBurpExtenderCallbacks callbacks;
     private final PrintWriter stderr;
-    private SecretKey key;             // resolved lazily and cached
+    private volatile SecretKey key;    // resolved lazily and cached
     private String masterPassword;     // fallback when the OS keychain is unavailable
 
     public CredentialStore(IBurpExtenderCallbacks callbacks, PrintWriter stderr) {
@@ -74,28 +74,35 @@ public class CredentialStore {
     // ---- crypto -----------------------------------------------------------
 
     public String encrypt(String plain) throws Exception {
+        return Base64.getEncoder().encodeToString(seal(plain.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    public String decrypt(String b64) throws Exception {
+        return new String(open(Base64.getDecoder().decode(b64)), StandardCharsets.UTF_8);
+    }
+
+    /** AES-256-GCM with a fresh nonce, which comes first in the result. */
+    public byte[] seal(byte[] plain) throws Exception {
         byte[] iv = new byte[12];
         new SecureRandom().nextBytes(iv);
         Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
         c.init(Cipher.ENCRYPT_MODE, key(), new GCMParameterSpec(128, iv));
-        byte[] ct = c.doFinal(plain.getBytes(StandardCharsets.UTF_8));
+        byte[] ct = c.doFinal(plain);
         byte[] out = new byte[iv.length + ct.length];
         System.arraycopy(iv, 0, out, 0, iv.length);
         System.arraycopy(ct, 0, out, iv.length, ct.length);
-        return Base64.getEncoder().encodeToString(out);
+        return out;
     }
 
-    public String decrypt(String b64) throws Exception {
-        byte[] in = Base64.getDecoder().decode(b64);
-        byte[] iv = new byte[12];
-        System.arraycopy(in, 0, iv, 0, 12);
+    /** The reverse of {@link #seal}; throws when the data was changed or belongs to another key. */
+    public byte[] open(byte[] sealed) throws Exception {
+        if (sealed == null || sealed.length < 28) throw new IllegalArgumentException("not sealed data");
         Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, iv));
-        byte[] pt = c.doFinal(in, 12, in.length - 12);
-        return new String(pt, StandardCharsets.UTF_8);
+        c.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, sealed, 0, 12));
+        return c.doFinal(sealed, 12, sealed.length - 12);
     }
 
-    private SecretKey key() throws Exception {
+    private synchronized SecretKey key() throws Exception {
         if (key != null) return key;
         // 1) OS keychain (macOS). Transparent: no prompt on the same machine.
         try {
@@ -119,11 +126,21 @@ public class CredentialStore {
         throw new IllegalStateException("No encryption key: OS keychain unavailable and no master password set.");
     }
 
+    /** What {@code security} answers when there is no such entry. */
+    private static final int NOT_FOUND = 44;
+
+    /**
+     * The stored key; null only when there is none yet. Any other failure (locked keychain, access refused) throws:
+     * taken for "none", it would make a new key and leave everything saved so far unreadable.
+     */
     private String keychainGet() throws Exception {
         Process p = new ProcessBuilder("security", "find-generic-password",
                 "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w").redirectErrorStream(false).start();
         String out = readFirstLine(p);
-        return p.waitFor() == 0 && out != null && !out.isEmpty() ? out : null;
+        int exit = p.waitFor();
+        if (exit == NOT_FOUND) return null;
+        if (exit != 0 || out == null || out.isEmpty()) throw new IllegalStateException("keychain not readable (" + exit + ")");
+        return out;
     }
 
     private String keychainCreate() throws Exception {
@@ -131,7 +148,7 @@ public class CredentialStore {
         new SecureRandom().nextBytes(raw);
         String b64 = Base64.getEncoder().encodeToString(raw);
         Process p = new ProcessBuilder("security", "add-generic-password",
-                "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w", b64, "-U").start();
+                "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w", b64).start();
         return p.waitFor() == 0 ? b64 : null;
     }
 

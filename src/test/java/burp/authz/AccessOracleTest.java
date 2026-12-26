@@ -50,4 +50,56 @@ class AccessOracleTest {
         assertEquals(AuthMatrix.Verdict.DENIED, v(404, ""));
         assertEquals(AuthMatrix.Verdict.GRANTED, v(200, "{\"id\":1}"));
     }
+
+    // ---- "benign path" must mean an error / health page, never an object whose id starts with those digits
+
+    @Test
+    void anObjectIdThatStartsLikeAStatusCodeIsNotAnErrorPage() {
+        // Found against a banking API in a real Burp run: accounts numbered 5001, 5002 … were skipped by
+        // every access-control check because "/500" matched the start of the id.
+        assertFalse(oracle.isBenignPath("/api/accounts/5001"));
+        assertFalse(oracle.isBenignPath("/api/accounts/5001/transactions"));
+        assertFalse(oracle.isBenignPath("/api/orders/4041"));
+        assertFalse(oracle.isBenignPath("/api/users/4031/profile"));
+        assertFalse(oracle.isBenignPath("/invoices/40112/pdf"));
+        assertFalse(oracle.isBenignPath("/api/v1/customers/500123/cards"));
+    }
+
+    @Test
+    void realErrorPagesAreStillBenign() {
+        assertTrue(oracle.isBenignPath("/404"));
+        assertTrue(oracle.isBenignPath("/500"));
+        assertTrue(oracle.isBenignPath("/403/"));
+        assertTrue(oracle.isBenignPath("/errors/401.html"));
+        assertTrue(oracle.isBenignPath("/500?from=/api/x"));
+        assertTrue(oracle.isBenignPath("/error"));
+        assertTrue(oracle.isBenignPath("/not-found"));
+    }
+
+    @Test
+    void aRouteThatMerelyStartsWithHealthOrPingIsNotAHealthCheck() {
+        assertFalse(oracle.isBenignPath("/healthcare/patients/12"));
+        assertFalse(oracle.isBenignPath("/api/health-records/77"));
+        assertFalse(oracle.isBenignPath("/api/pingback/7"));
+    }
+
+    @Test
+    void realHealthChecksAreStillBenign() {
+        assertTrue(oracle.isBenignPath("/health"));
+        assertTrue(oracle.isBenignPath("/healthz"));
+        assertTrue(oracle.isBenignPath("/api/health/live"));
+        assertTrue(oracle.isBenignPath("/healthcheck"));
+        assertTrue(oracle.isBenignPath("/health-check"));
+        assertTrue(oracle.isBenignPath("/api/ping"));
+        assertTrue(oracle.isBenignPath("/ping?t=1"));
+    }
+
+    @Test
+    void preAuthAndPublicEndpointsAreStillBenign() {
+        assertTrue(oracle.isBenignPath("/api/auth/login"));
+        assertTrue(oracle.isBenignPath("/api/auth/logout"));
+        assertTrue(oracle.isBenignPath("/api/public/rates"));
+        assertTrue(oracle.isBenignPath("/.well-known/openid-configuration"));
+        assertTrue(oracle.isBenignPath("/account/forgot-password"));
+    }
 }

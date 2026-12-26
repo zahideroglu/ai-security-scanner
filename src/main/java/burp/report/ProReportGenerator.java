@@ -108,9 +108,16 @@ public class ProReportGenerator {
         r.add(new String[]{"OWASP", safe(f.getOwaspCategory())});
         if (notEmpty(f.getCweId())) r.add(new String[]{"CWE", f.getCweId()});
         r.add(new String[]{"Güven", String.format("%.0f%% (%s)", f.getConfidence() * 100, f.getConfidenceTier())});
-        r.add(new String[]{"Kanıt", f.hasDeterministicEvidence() ? "Deterministik kanıt mevcut" : "Doğrulama gerekli"});
+        r.add(new String[]{"Kanıt", evidenceLabel(f)});
         if (notEmpty(f.getAffectedUrl())) r.add(new String[]{"URL", f.getAffectedUrl()});
         return r;
+    }
+
+    /** What the finding's evidence actually is: a deterministic proof, a model's judgement only, or neither. */
+    static String evidenceLabel(Finding f) {
+        if (f.hasDeterministicEvidence()) return "Deterministik kanıt mevcut";
+        if (f.isModelJudgementOnly()) return "Yalnızca AI (model) değerlendirmesi — deterministik kanıt yok, doğrulama önerilir";
+        return "Doğrulama gerekli";
     }
 
     private List<String[]> severityRows(List<Finding> list) {

@@ -463,57 +463,80 @@ public class MultiSessionTester {
     }
 
     /**
-     * Replace authentication tokens in request
+     * The request re-issued as {@code session}: the original caller's credential headers are removed and
+     * the session's tokens put in their place. The body is passed through byte for byte.
      */
     private byte[] replaceAuthTokens(byte[] request, UserSession session) {
-        try {
-            String requestStr = helpers.bytesToString(request);
-            String[] lines = requestStr.split("\r\n");
-            StringBuilder modified = new StringBuilder();
-
-            boolean inHeaders = true;
-
-            for (String line : lines) {
-                if (line.trim().isEmpty()) {
-                    inHeaders = false;
-                }
-
-                if (inHeaders) {
-                    String lower = line.toLowerCase(java.util.Locale.ROOT);
-
-                    // Skip existing auth headers
-                    if (lower.startsWith("cookie:") ||
-                        lower.startsWith("authorization:") ||
-                        lower.startsWith("x-auth-token:") ||
-                        lower.startsWith("x-api-key:") ||
-                        lower.startsWith("x-access-token:")) {
-                        continue;
-                    }
-                }
-
-                modified.append(line).append("\r\n");
-
-                // Add new auth headers after first line (request line)
-                if (inHeaders && line.matches("^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS).*")) {
-                    for (Map.Entry<String, String> entry : session.authTokens.entrySet()) {
-                        modified.append(entry.getKey()).append(": ")
-                                .append(sanitizeHeaderValue(entry.getValue()))
-                                .append("\r\n");
-                    }
-                }
-            }
-
-            byte[] out = helpers.stringToBytes(modified.toString());
-            // Body-carried session (e.g. Gateway sessionToken): set the configured JSON field(s) too.
-            if (session.bodyTokens != null && !session.bodyTokens.isEmpty()) {
-                out = injectBodyTokens(out, session.bodyTokens);
-            }
-            return out;
-
-        } catch (Exception e) {
-            stderr.println("[!] Token replacement failed: " + e.getMessage());
-            return request;
+        if (request == null) return null;
+        byte[] out = rewriteCredentialHeaders(request, session == null ? null : session.authTokens);
+        // Body-carried session (e.g. Gateway sessionToken): set the configured JSON field(s) too.
+        if (session != null && session.bodyTokens != null && !session.bodyTokens.isEmpty()) {
+            out = injectBodyTokens(out, session.bodyTokens);
         }
+        return out;
+    }
+
+    private static final byte[] HEADER_END = {'\r', '\n', '\r', '\n'};
+
+    /** Header names that carry the caller's identity. Compared lower-case, with the colon. */
+    private static final String[] CREDENTIAL_HEADERS = {
+            "cookie:", "authorization:", "x-auth-token:", "x-api-key:", "x-access-token:"};
+
+    private static boolean isCredentialHeader(String line) {
+        String lower = line.toLowerCase(java.util.Locale.ROOT);
+        for (String h : CREDENTIAL_HEADERS) if (lower.startsWith(h)) return true;
+        return false;
+    }
+
+    /**
+     * Rebuild the header block of {@code request}: drop every credential header, then add {@code tokens}
+     * (none = an anonymous request) right after the request line. Only the header block is touched.
+     *
+     * The block always ends with its blank line. It used to be rebuilt by splitting the WHOLE request on
+     * CRLF and joining it again, which lost that blank line for any request without a body — every GET —
+     * so the server kept waiting for more headers and the replay hung until the timeout. The same join
+     * also added two bytes to every body and could drop body lines that looked like a credential header.
+     */
+    static byte[] rewriteCredentialHeaders(byte[] request, Map<String, String> tokens) {
+        int sep = indexOf(request, HEADER_END);
+        int headLen = sep >= 0 ? sep : request.length;      // no separator: the whole thing is headers
+        int bodyStart = sep >= 0 ? sep + HEADER_END.length : request.length;
+        String head = new String(request, 0, headLen, java.nio.charset.StandardCharsets.ISO_8859_1);
+
+        StringBuilder sb = new StringBuilder(headLen + 256);
+        boolean requestLine = true;
+        for (String line : head.split("\r\n")) {
+            if (requestLine) {
+                requestLine = false;
+                sb.append(line).append("\r\n");
+                if (tokens != null) {
+                    for (Map.Entry<String, String> e : tokens.entrySet()) {
+                        String name = sanitizeHeaderName(e.getKey());
+                        if (name.isEmpty()) continue;
+                        sb.append(name).append(": ").append(sanitizeHeaderValue(e.getValue())).append("\r\n");
+                    }
+                }
+                continue;
+            }
+            if (line.isEmpty() || isCredentialHeader(line)) continue;
+            sb.append(line).append("\r\n");
+        }
+        sb.append("\r\n");
+
+        byte[] newHead = sb.toString().getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        byte[] out = new byte[newHead.length + (request.length - bodyStart)];
+        System.arraycopy(newHead, 0, out, 0, newHead.length);
+        System.arraycopy(request, bodyStart, out, newHead.length, request.length - bodyStart);
+        return out;
+    }
+
+    private static int indexOf(byte[] hay, byte[] needle) {
+        outer:
+        for (int i = 0; i + needle.length <= hay.length; i++) {
+            for (int j = 0; j < needle.length; j++) if (hay[i + j] != needle[j]) continue outer;
+            return i;
+        }
+        return -1;
     }
 
     /**
@@ -575,43 +598,27 @@ public class MultiSessionTester {
         }
     }
 
-    private String sanitizeHeaderValue(String value) {
+    /** Build (do NOT send) a copy of {@code request} without the caller's credential headers (an anonymous caller). */
+    public byte[] withoutCredentials(byte[] request) { return removeAuthTokens(request); }
+
+    private static String sanitizeHeaderValue(String value) {
         if (value == null) {
             return "";
         }
         return value.replace("\r", "").replace("\n", "");
     }
 
+    /** A header name can no more carry a line break than a value can. */
+    private static String sanitizeHeaderName(String name) {
+        return name == null ? "" : name.replace("\r", "").replace("\n", "").trim();
+    }
+
     /**
-     * Remove authentication tokens from request
+     * The request with the caller's credential headers removed (an anonymous replay).
      */
     private byte[] removeAuthTokens(byte[] request) {
-        try {
-            String requestStr = helpers.bytesToString(request);
-            String[] lines = requestStr.split("\r\n");
-            StringBuilder modified = new StringBuilder();
-
-            for (String line : lines) {
-                String lower = line.toLowerCase(java.util.Locale.ROOT);
-
-                // Skip auth headers
-                if (lower.startsWith("cookie:") ||
-                    lower.startsWith("authorization:") ||
-                    lower.startsWith("x-auth-token:") ||
-                    lower.startsWith("x-api-key:") ||
-                    lower.startsWith("x-access-token:")) {
-                    continue;
-                }
-
-                modified.append(line).append("\r\n");
-            }
-
-            return helpers.stringToBytes(modified.toString());
-
-        } catch (Exception e) {
-            stderr.println("[!] Token removal failed: " + e.getMessage());
-            return request;
-        }
+        if (request == null) return null;
+        return rewriteCredentialHeaders(request, null);
     }
 
     /**
@@ -690,6 +697,12 @@ public class MultiSessionTester {
         public Map<String, String> authTokens; // Cookie, Authorization, etc.
         public Map<String, String> bodyTokens; // JSON body field → value (body-carried session, e.g. gateway sessionToken)
         public Date createdAt;
+        /**
+         * A request this identity was seen making (null when unknown). It is the reference for "is this
+         * session still logged in": a request of the identity's own, not whichever endpoint a run starts with.
+         * In memory only — never stored.
+         */
+        public transient IHttpRequestResponse sample;
     }
 
     /**

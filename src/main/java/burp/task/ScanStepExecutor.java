@@ -38,6 +38,7 @@ public final class ScanStepExecutor implements StepExecutor {
         final boolean allowWrites = ctx.options.testEnvConsent;
         switch (step) {
             case PREPARE:   return prepare(ctx, l);
+            case CRAWL:     return crawl(ctx, l);
             case SURFACE:   return surface(ctx, l);
             case MATRIX:    return matrix(ctx, allowWrites, l);
             case ACCESS:    return access(ctx, allowWrites, l);
@@ -54,11 +55,33 @@ public final class ScanStepExecutor implements StepExecutor {
                 : I18n.t("task.sum.prepare", ctx.roles.size()), null);
     }
 
+    private StepOutcome crawl(TaskContext ctx, StageListener l) {
+        burp.recon.SessionCrawler.Outcome o = ops.crawl(ctx.seed, ctx.roles, l);
+        if (o == null || o.requests == 0) return StepOutcome.done(I18n.t("task.sum.crawl.none"), null);
+        String risky = o.skippedRisky > 0 ? " · " + I18n.t("task.sum.crawl.risky", o.skippedRisky) : "";
+        return StepOutcome.done(I18n.t("task.sum.crawl", o.identities, o.requests, o.found.size(), o.scripts) + risky,
+                null);
+    }
+
     private StepOutcome surface(TaskContext ctx, StageListener l) {
+        // JS first: the endpoints it verifies join the site map, so the target list below already has them.
+        List<Finding> found = new ArrayList<>();
+        String jsLine = null;
+        try {
+            ScanManager.JsOutcome js = ops.analyzeJavaScript(ctx.seed, l);
+            if (js != null) {
+                found.addAll(orEmpty(js.surfaced));
+                jsLine = I18n.t("task.sum.js", js.scripts, js.newApiEndpoints, js.verified);
+            }
+        } catch (RuntimeException e) {
+            // A broken script or parser bug must not cost the later steps their targets.
+            l.siteLog(I18n.t("task.step.failed") + " (JS): " + e.getClass().getSimpleName());
+        }
         // Stored before the fingerprint runs, so a failing probe does not cost the later steps their targets.
         ctx.targets = targets(ctx);
-        List<Finding> found = orEmpty(ops.probeAiFrameworks(ctx.seed, l));
-        return StepOutcome.done(withFindings(I18n.t("task.sum.surface", ctx.targets.size()), found), found);
+        if (!l.isAborted()) found.addAll(orEmpty(ops.probeAiFrameworks(ctx.seed, l)));
+        String head = I18n.t("task.sum.surface", ctx.targets.size()) + (jsLine == null ? "" : " · " + jsLine);
+        return StepOutcome.done(withFindings(head, found), found);
     }
 
     private StepOutcome matrix(TaskContext ctx, boolean allowWrites, StageListener l) {
@@ -133,7 +156,7 @@ public final class ScanStepExecutor implements StepExecutor {
         int confirmed = 0, review = 0;
         for (Finding f : found) {
             if (f == null || f.isFalsePositive()) continue;
-            if (f.isNeedsReview()) review++; else confirmed++;
+            if (f.isForReview()) review++; else confirmed++;
         }
         return confirmed + review == 0 ? I18n.t("task.sum.none") : I18n.t("task.sum.findings", confirmed, review);
     }

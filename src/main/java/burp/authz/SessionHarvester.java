@@ -122,7 +122,6 @@ public class SessionHarvester {
                     fresh = order;
                 }
 
-                boolean curGet = "GET".equalsIgnoreCase(ri.getMethod());
                 DiscoveredRole dr = byId.get(id);
                 if (dr == null) {
                     dr = new DiscoveredRole();
@@ -142,9 +141,10 @@ public class SessionHarvester {
                         dr.session.authTokens = buildTokens(cookie, authorization, extra);
                         if (jwt != null) { dr.session.roleName = jwt.label; dr.detail = jwt.detail; }
                     }
-                    // Prefer a GET sample so validation never mutates (independent of which token we keep —
-                    // replayAs() strips the sample's own auth and injects the session tokens).
-                    if (curGet && !"GET".equalsIgnoreCase(helpers.analyzeRequest(dr.sample).getMethod())) {
+                    // Keep the safest sample: a GET over a write, and anything over a logout — replaying that to
+                    // "validate" the session would end it. (Independent of which token is kept: replayAs() strips
+                    // the sample's own auth and injects the session tokens.)
+                    if (sampleRank(h) > sampleRank(dr.sample)) {
                         dr.sample = h;
                     }
                 }
@@ -166,6 +166,7 @@ public class SessionHarvester {
             while (used.contains(name)) name = base + "#" + (k++);
             used.add(name);
             dr.session.roleName = name;
+            dr.session.sample = dr.sample; // the request this identity is validated (and later re-checked) with
         }
         if (stdout != null) stdout.println("[SessionHarvester] " + out.size() + " distinct session(s) for " + host);
         return out;
@@ -178,6 +179,8 @@ public class SessionHarvester {
      */
     public Validity checkValidity(DiscoveredRole dr, MultiSessionTester mtester) {
         try {
+            // The only request seen for this identity ends its session (a logout): never replayed.
+            if (sampleRank(dr.sample) == 0) return Validity.UNKNOWN;
             // A validity check must be free of side effects. When the only request seen for this identity is
             // a write (POST/PUT/…), it is NOT replayed just to see whether the token still works — the
             // session is reported UNKNOWN (kept, not dropped) instead.
@@ -199,6 +202,21 @@ public class SessionHarvester {
             return Validity.UNKNOWN;                                   // 5xx / 0 / weird — can't blame the token
         } catch (Exception e) {
             return Validity.UNKNOWN;
+        }
+    }
+
+    /**
+     * How suitable a request is as the validation sample: 3 = a GET, 2 = another side-effect-free read,
+     * 1 = a write (kept as a last resort, never replayed for validation), 0 = it ends the session.
+     */
+    private int sampleRank(IHttpRequestResponse m) {
+        try {
+            IRequestInfo ri = helpers.analyzeRequest(m);
+            if (new AccessOracle(helpers).isSessionEndingPath(ri.getUrl().getPath())) return 0;
+            if ("GET".equalsIgnoreCase(ri.getMethod())) return 3;
+            return burp.scan.MethodPolicy.isSafeRead(ri.getMethod()) ? 2 : 1;
+        } catch (Exception e) {
+            return 0;
         }
     }
 

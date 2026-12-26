@@ -10,16 +10,16 @@ import static org.junit.jupiter.api.Assertions.*;
 class TaskPlanTest {
 
     @Test
-    void defaultPlanIsFiveStepsInFixedOrder() {
+    void defaultPlanIsSixStepsInFixedOrder() {
         List<TaskStep> plan = TaskPlan.stepsFor(new TaskOptions(false, true, false));
-        assertEquals(Arrays.asList(TaskStep.PREPARE, TaskStep.SURFACE, TaskStep.MATRIX,
+        assertEquals(Arrays.asList(TaskStep.PREPARE, TaskStep.CRAWL, TaskStep.SURFACE, TaskStep.MATRIX,
                 TaskStep.ACCESS, TaskStep.AGENT), plan);
     }
 
     @Test
     void heuristicStepIsListedOnlyWhenTheLayerIsEnabledAndRunsBeforeTheAgent() {
         List<TaskStep> plan = TaskPlan.stepsFor(new TaskOptions(false, true, true));
-        assertEquals(Arrays.asList(TaskStep.PREPARE, TaskStep.SURFACE, TaskStep.MATRIX,
+        assertEquals(Arrays.asList(TaskStep.PREPARE, TaskStep.CRAWL, TaskStep.SURFACE, TaskStep.MATRIX,
                 TaskStep.ACCESS, TaskStep.HEURISTIC, TaskStep.AGENT), plan);
         assertFalse(TaskPlan.stepsFor(new TaskOptions(true, true, false)).contains(TaskStep.HEURISTIC),
                 "test-environment consent does not switch the heuristic layer on");

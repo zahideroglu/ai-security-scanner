@@ -1,0 +1,346 @@
+package burp.chat;
+
+import burp.*;
+import burp.ai.AIFalsePositiveFilter;
+import burp.ai.AITestingAgent;
+import burp.chat.ChatTool.Risk;
+import burp.engine.AgentControl;
+import burp.engine.SharedRateLimiter;
+import burp.spec.SyntheticHttpRequestResponse;
+import burp.task.ScanOps;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+/** What the conversation's tools may do on their own, and what they refuse whatever the model asks. */
+class BurpChatEnvTest {
+
+    private static final IHttpService BANK = service("bank.test"), OTHER = service("other.test");
+
+    private final IBurpExtenderCallbacks cb = mock(IBurpExtenderCallbacks.class);
+    private final IExtensionHelpers helpers = mock(IExtensionHelpers.class);
+    private final Settings settings = mock(Settings.class);
+    private final ScanManager scans = mock(ScanManager.class);
+    private final SharedRateLimiter limiter = mock(SharedRateLimiter.class);
+    private final MultiSessionTester sessions = mock(MultiSessionTester.class);
+    private final AITestingAgent builder = mock(AITestingAgent.class);
+    private final AIFalsePositiveFilter verifier = mock(AIFalsePositiveFilter.class);
+    private final ScanOps ops = mock(ScanOps.class);
+    private final ChatTool.Progress progress = new ChatTool.Progress() {
+        @Override public boolean stopped() { return false; }
+        @Override public void note(String l) { }
+    };
+    private BurpChatEnv env;
+    private BurpChatEnv.Services services;
+    private Conversation talk;
+
+    private static IHttpService service(final String host) {
+        return new IHttpService() {
+            @Override public String getHost() { return host; }
+            @Override public int getPort() { return 443; }
+            @Override public String getProtocol() { return "https"; }
+        };
+    }
+
+    private static byte[] b(String s) { return s.replace("\n", "\r\n").getBytes(StandardCharsets.UTF_8); }
+
+    private static SyntheticHttpRequestResponse msg(IHttpService s, String req, String resp) {
+        SyntheticHttpRequestResponse m = new SyntheticHttpRequestResponse(b(req), s);
+        if (resp != null) m.setResponse(b(resp));
+        return m;
+    }
+
+    private static final String GET = "GET /api/orders/41 HTTP/1.1\nHost: bank.test\nCookie: sid=s3cr3tvalue\n\n";
+    private static final String OK = "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\"id\":41,\"owner\":\"ayse\",\"iban\":\"TR330006100519786457841326\"}";
+
+    private IRequestInfo request(IHttpService svc, byte[] raw) throws Exception {
+        String s = new String(raw, StandardCharsets.UTF_8);
+        int cut = s.indexOf("\r\n\r\n");
+        List<String> headers = new ArrayList<>(Arrays.asList(s.substring(0, cut).split("\r\n")));
+        String[] line = headers.get(0).split(" ");
+        IRequestInfo i = mock(IRequestInfo.class);
+        when(i.getMethod()).thenReturn(line[0]);
+        when(i.getHeaders()).thenReturn(headers);
+        when(i.getBodyOffset()).thenReturn(cut + 4);
+        when(i.getParameters()).thenReturn(Collections.<IParameter>emptyList());
+        when(i.getUrl()).thenReturn(new URL("https://" + (svc == null ? "x" : svc.getHost()) + line[1]));
+        return i;
+    }
+
+    @BeforeEach void setUp() throws Exception {
+        when(helpers.analyzeRequest(any(IHttpRequestResponse.class))).thenAnswer(a -> {
+            IHttpRequestResponse r = a.getArgument(0); return request(r.getHttpService(), r.getRequest()); });
+        when(helpers.analyzeRequest(any(IHttpService.class), any(byte[].class))).thenAnswer(a -> request(a.getArgument(0), a.getArgument(1)));
+        when(helpers.analyzeResponse(any(byte[].class))).thenAnswer(a -> {
+            String s = new String((byte[]) a.getArgument(0), StandardCharsets.UTF_8);
+            IResponseInfo i = mock(IResponseInfo.class);
+            when(i.getStatusCode()).thenReturn((short) Integer.parseInt(s.split(" ")[1]));
+            when(i.getBodyOffset()).thenReturn(s.indexOf("\r\n\r\n") + 4);
+            return i;
+        });
+        when(helpers.buildHttpMessage(anyList(), any(byte[].class))).thenAnswer(a ->
+                (String.join("\r\n", a.<List<String>>getArgument(0)) + "\r\n\r\n" + new String((byte[]) a.getArgument(1), StandardCharsets.UTF_8))
+                        .getBytes(StandardCharsets.UTF_8));
+        when(cb.isInScope(any(URL.class))).thenAnswer(a -> ((URL) a.getArgument(0)).getHost().equals("bank.test"));
+        when(cb.getProxyHistory()).thenReturn(new IHttpRequestResponse[]{msg(BANK, GET, OK), msg(OTHER, GET.replace("bank.test", "other.test"), OK)});
+        when(settings.isAgentAllowRawRequest()).thenReturn(true);
+        when(settings.isAgentUseMultiSession()).thenReturn(true);
+        when(settings.getAgentApprovalSendRequest()).thenReturn(AgentControl.ToolPolicy.MODE);
+        when(settings.getAgentApprovalReplay()).thenReturn(AgentControl.ToolPolicy.MODE);
+        when(scans.getGlobalRateLimiter()).thenReturn(limiter);
+        MultiSessionTester.UserSession u = new MultiSessionTester.UserSession();
+        u.roleName = "mehmet";
+        u.sample = msg(BANK, GET, OK);
+        when(sessions.getSessions()).thenReturn(Collections.singletonList(u));
+        when(sessions.applySession(any(byte[].class), any())).thenAnswer(a -> b(GET.replace("s3cr3tvalue", "0therv4lue")));
+
+        BurpChatEnv.Services x = new BurpChatEnv.Services();
+        x.callbacks = cb; x.helpers = helpers; x.settings = () -> settings; x.scans = scans; x.ops = ops;
+        x.sessions = sessions; x.requests = builder; x.verifier = verifier;
+        x.seeds = h -> msg(h.equals("other.test") ? OTHER : BANK, GET, OK);
+        x.findings = ArrayList::new;
+        services = x;
+        env = new BurpChatEnv(x, "t");
+        talk = new Conversation(t -> "", env, 20_000, 5);
+        talk.setTarget("bank.test");
+    }
+
+    /** Save the task and go on in a new Burp whose history is empty. */
+    private void restart() {
+        Blobs b = new Blobs();
+        JSONObject saved = new JSONObject(talk.save(b).toString());
+        when(cb.getProxyHistory()).thenReturn(new IHttpRequestResponse[0]);
+        env = new BurpChatEnv(services, "t");
+        talk = new Conversation(t -> "", env, 20_000, 5);
+        talk.load(saved, Blobs.read(new JSONObject(b.write().toString())));
+    }
+
+    private ChatTool.Call prepare(String tool, String args) throws Exception {
+        for (ChatTool t : env.tools(talk)) if (t.name().equals(tool)) return t.prepare(new JSONObject(args));
+        throw new AssertionError(tool);
+    }
+    private ChatTool.Result run(String tool, String args) throws Exception { return prepare(tool, args).run(progress); }
+    private String refused(String tool, String args) {
+        String m = assertThrows(ChatTool.Refused.class, () -> run(tool, args)).getMessage();
+        verify(cb, never()).makeHttpRequest(any(IHttpService.class), any(byte[].class));
+        return m;
+    }
+    private static String raw(String id, String request) { return new JSONObject().put("id", id).put("raw", request).toString(); }
+
+    @Test void whatTheModelReadsHasNoSessionValues() throws Exception {
+        assertTrue(run("traffic", "{}").forModel.contains("h1 GET /api/orders/41"));
+        String shown = run("read", "{\"id\":\"h1\",\"part\":\"request\"}").forModel;
+        assertTrue(shown.contains("sid="));
+        assertFalse(shown.contains("s3cr3tvalue"));
+        assertFalse(prepare("replay_as", "{\"id\":\"h1\",\"identity\":\"mehmet\"}").preview().contains("0therv4lue"));
+        assertFalse(env.systemPrompt(talk).contains("s3cr3tvalue"));
+    }
+
+    @Test void aMaskedHeaderGetsItsRealValueBackWhenSent() throws Exception {
+        when(cb.makeHttpRequest(any(IHttpService.class), any(byte[].class))).thenReturn(msg(BANK, GET, OK));
+        ChatTool.Result r = run("send", raw("h1", "GET /api/orders/42 HTTP/1.1\nHost: bank.test\nCookie: sid=<redacted>\n\n"));
+        ArgumentCaptor<byte[]> sent = ArgumentCaptor.forClass(byte[].class);
+        verify(cb).makeHttpRequest(eq(BANK), sent.capture());
+        assertTrue(new String(sent.getValue(), StandardCharsets.UTF_8).contains("Cookie: sid=s3cr3tvalue"));
+        assertEquals("r1", r.id);
+        refusedAfter(() -> run("send", raw("h1", "GET /x HTTP/1.1\nHost: bank.test\nX-Auth-Token: <redacted>\n\n")));
+    }
+    private static void refusedAfter(org.junit.jupiter.api.function.Executable e) { assertThrows(ChatTool.Refused.class, e); }
+
+    @Test void nothingLeavesTheScopeWhateverTheRequestSays() {
+        assertTrue(refused("send", raw("h2", "GET /a HTTP/1.1\nHost: other.test\n\n")).contains("scope"));
+        assertTrue(refused("send", raw("h1", "GET https://other.test/a HTTP/1.1\nHost: other.test\n\n")).length() > 0);
+        refused("replay_as", "{\"id\":\"h2\",\"identity\":\"anonymous\"}");
+        refused("scan", "{\"kind\":\"crawl\",\"host\":\"other.test\"}");
+    }
+
+    @Test void destructiveMethodsAreRefusedEvenInATestEnvironment() {
+        talk.setTestEnv(true);
+        refused("send", raw("h1", "DELETE /api/orders/41 HTTP/1.1\nHost: bank.test\n\n"));
+        refused("send", raw("h1", "GET /api/orders/41 HTTP/1.1\nHost: bank.test\nX-HTTP-Method-Override: DELETE\n\n"));
+    }
+
+    @Test void aPostIsAWriteAndAGetIsARead() throws Exception {
+        assertEquals(Risk.READ, prepare("send", raw("h1", "GET /a HTTP/1.1\nHost: bank.test\n\n")).risk());
+        assertEquals(Risk.WRITE, prepare("send", raw("h1", "POST /a HTTP/1.1\nHost: bank.test\n\nx=1")).risk());
+        verify(cb, never()).makeHttpRequest(any(IHttpService.class), any(byte[].class));
+    }
+
+    @Test void theTestEnvironmentYesCoversOnlyTheTasksOwnTarget() throws Exception {
+        when(cb.isInScope(any(URL.class))).thenReturn(true);
+        talk.setTestEnv(true);
+        assertEquals(Risk.WRITE, prepare("send", raw("h1", "POST /a HTTP/1.1\nHost: bank.test\n\nx=1")).risk());
+        assertEquals(Risk.SCOPE, prepare("send", raw("h2", "POST /a HTTP/1.1\nHost: other.test\n\nx=1")).risk());
+        assertEquals(Risk.SCAN, prepare("scan", "{\"kind\":\"matrix\",\"host\":\"other.test\"}").risk());
+    }
+
+    @Test void aHostBehindAnOpenWafBreakerGetsNothing() {
+        when(limiter.isHostBlocked("bank.test")).thenReturn(true);
+        assertTrue(refused("send", raw("h1", "GET /a HTTP/1.1\nHost: bank.test\n\n")).contains("WAF"));
+    }
+
+    @Test void credentialsGoToAnotherHostOnlyAfterAYes() throws Exception {
+        assertEquals(Risk.READ, prepare("replay_as", "{\"id\":\"h1\",\"identity\":\"mehmet\"}").risk());
+        when(cb.isInScope(any(URL.class))).thenReturn(true);
+        when(sessions.applySession(any(byte[].class), any())).thenAnswer(a -> a.getArgument(0));
+        ChatTool.Call c = prepare("replay_as", "{\"id\":\"h2\",\"identity\":\"mehmet\"}");
+        assertEquals(Risk.SCOPE, c.risk());
+        assertEquals(AgentControl.Verdict.ASK, ChatPolicy.decide(AgentControl.Mode.AUTONOMOUS, null, c.risk(), true));
+        assertFalse(ChatPolicy.rememberable(c.risk(), true));
+        c.run(progress);
+        assertEquals(Risk.READ, prepare("replay_as", "{\"id\":\"h2\",\"identity\":\"mehmet\"}").risk());
+    }
+
+    @Test void wideningTheScopeIsAskedInEveryMode() throws Exception {
+        ChatTool.Call c = prepare("add_scope", "{\"host\":\"other.test\"}");
+        assertEquals(Risk.SCOPE, c.risk());
+        verify(cb, never()).includeInScope(any(URL.class));
+        c.run(progress);
+        verify(cb).includeInScope(new URL("https://other.test/"));
+    }
+
+    @Test void aScanWritesOnlyInATestEnvironment() throws Exception {
+        assertEquals(Risk.SCAN, prepare("scan", "{\"kind\":\"matrix\"}").risk());
+        run("scan", "{\"kind\":\"matrix\"}");
+        verify(ops).authorizationMatrix(any(), anyList(), anyList(), eq(false), any());
+        talk.setTestEnv(true);
+        assertEquals(Risk.WRITE, prepare("scan", "{\"kind\":\"access\"}").risk());
+        assertEquals(Risk.SCAN, prepare("scan", "{\"kind\":\"crawl\"}").risk());
+    }
+
+    private static AIFalsePositiveFilter.ValidationResult verdict(boolean valid, boolean unavailable) {
+        AIFalsePositiveFilter.ValidationResult v = new AIFalsePositiveFilter.ValidationResult();
+        v.isValidVulnerability = valid; v.verificationUnavailable = unavailable; v.reasoning = "neden";
+        return v;
+    }
+
+    private static final String CLAIM = "{\"type\":\"IDOR\",\"severity\":\"High\",\"description\":\"d\",\"evidence_id\":\"%s\"}";
+
+    @Test void aFindingNeedsAComparedResponseTheAgentGotItself() throws Exception {
+        refused("report_finding", String.format(CLAIM, "h1"));
+        refused("report_finding", String.format(CLAIM, "r1"));
+        when(cb.makeHttpRequest(any(IHttpService.class), any(byte[].class))).thenReturn(msg(BANK, GET, OK));
+        run("replay_as", "{\"id\":\"h1\",\"identity\":\"mehmet\"}");
+        assertTrue(assertThrows(ChatTool.Refused.class, () -> run("report_finding", String.format(CLAIM, "r1"))).getMessage().contains("compare"));
+        verify(scans, never()).reportFindingDeduped(any(), any(), any(), any(), any());
+    }
+
+    @Test void aFindingTheCheckRefutesIsNotFiledAndAnUnavailableCheckLeavesItForReview() throws Exception {
+        when(cb.makeHttpRequest(any(IHttpService.class), any(byte[].class))).thenReturn(msg(BANK, GET, OK));
+        when(scans.reportFindingDeduped(any(), any(), any(), any(), any())).thenReturn(true);
+        run("replay_as", "{\"id\":\"h1\",\"identity\":\"mehmet\"}");
+        run("compare", "{\"left\":\"h1\",\"right\":\"r1\"}");
+
+        when(verifier.verifyFinding(any(), any(), any(), any(), any())).thenReturn(verdict(false, false));
+        assertTrue(run("report_finding", String.format(CLAIM.replace("IDOR", "Business Logic"), "r1")).findings.isEmpty());
+        verify(scans, never()).reportFindingDeduped(any(), any(), any(), any(), any());
+
+        when(verifier.verifyFinding(any(), any(), any(), any(), any())).thenReturn(verdict(false, true));
+        List<Finding> f = run("report_finding", String.format(CLAIM, "r1")).findings;
+        assertEquals(1, f.size());
+        assertTrue(f.get(0).isForReview());
+
+        when(verifier.verifyFinding(any(), any(), any(), any(), any())).thenReturn(verdict(true, false));
+        f = run("report_finding", String.format(CLAIM.replace("IDOR", "Business Logic"), "r1")).findings;
+        assertTrue(f.get(0).isForReview(), "a model agreeing with a model is not proof");
+    }
+
+    @Test void theApprovedBytesAreTheSentBytesAndTheChangeMustChangeSomething() throws Exception {
+        when(builder.buildModifiedRequest(any(), any())).thenReturn(b(GET));
+        refused("send", "{\"id\":\"h1\",\"change\":{\"location\":\"path\",\"target\":\"9\",\"value\":\"8\"}}");
+        byte[] changed = b(GET.replace("41", "42"));
+        when(builder.buildModifiedRequest(any(), any())).thenReturn(changed);
+        ChatTool.Call c = prepare("send", "{\"id\":\"h1\",\"change\":{\"location\":\"path\",\"target\":\"41\",\"value\":\"42\"}}");
+        assertTrue(c.preview().contains("/api/orders/42"));
+        c.run(progress);
+        verify(cb).makeHttpRequest(BANK, changed);
+        JSONArray also = new JSONArray();
+        for (int i = 0; i < 4; i++) also.put(new JSONObject().put("location", "header").put("target", "X").put("value", "1"));
+        refusedAfter(() -> run("send", new JSONObject().put("id", "h1").put("also", also)
+                .put("change", new JSONObject().put("location", "header").put("target", "X").put("value", "1")).toString()));
+    }
+
+    @Test void anotherEndpointOrAnotherAccountIsNoBaseline() throws Exception {
+        String own = GET.replace("41", "52").replace("s3cr3tvalue", "mehmetsid");
+        String ownBody = OK.replace("41", "52").replace("ayse", "mehmet").replace("TR330006100519786457841326", "TR660001001745381964185002");
+        when(cb.getProxyHistory()).thenReturn(new IHttpRequestResponse[]{
+                msg(BANK, GET, OK),
+                msg(BANK, own.replace("/api/orders/52", "/api/branches"), "HTTP/1.1 200 OK\n\n[{\"branch\":\"Kadikoy\"}]")});
+        when(cb.makeHttpRequest(any(IHttpService.class), any(byte[].class))).thenReturn(msg(BANK, own, ownBody));
+        when(scans.reportFindingDeduped(any(), any(), any(), any(), any())).thenReturn(true);
+        when(verifier.verifyFinding(any(), any(), any(), any(), any())).thenReturn(verdict(true, false));
+
+        // Mehmet reads his own order, made from a message of another endpoint.
+        run("send", raw("h2", own.replace("mehmetsid", "<redacted>")));
+        assertTrue(run("compare", "{\"left\":\"h2\",\"right\":\"r1\"}").forModel.contains("different endpoints"));
+        String why = assertThrows(ChatTool.Refused.class, () -> run("report_finding", String.format(CLAIM, "r1"))).getMessage();
+        assertFalse(why.contains("h2"), why);
+
+        // Ayse's order is the same endpoint, but against her response his own data looks foreign.
+        run("compare", "{\"left\":\"h1\",\"right\":\"r1\"}");
+        Finding f = run("report_finding", String.format(CLAIM, "r1")).findings.get(0);
+        assertTrue(f.isForReview());
+        assertNotEquals(Finding.OracleVerdict.CONFIRMED, f.getOracleVerdict());
+    }
+
+    @Test void replayingAsTheSameAccountIsSaidToProveNothing() throws Exception {
+        when(sessions.applySession(any(byte[].class), any())).thenAnswer(a -> a.getArgument(0));
+        when(cb.makeHttpRequest(any(IHttpService.class), any(byte[].class))).thenReturn(msg(BANK, GET, OK));
+        assertTrue(run("replay_as", "{\"id\":\"h1\",\"identity\":\"mehmet\"}").forModel.contains("DIFFERENT identity"));
+    }
+
+    @Test void aModelsObjectionCannotHideAnotherAccountsDataButItIsNeverConfirmedEither() throws Exception {
+        when(cb.makeHttpRequest(any(IHttpService.class), any(byte[].class))).thenReturn(msg(BANK, GET, OK));
+        when(scans.reportFindingDeduped(any(), any(), any(), any(), any())).thenReturn(true);
+        when(verifier.verifyFinding(any(), any(), any(), any(), any())).thenReturn(verdict(false, false));
+        run("replay_as", "{\"id\":\"h1\",\"identity\":\"mehmet\"}");
+        run("compare", "{\"left\":\"h1\",\"right\":\"r1\"}");
+        List<Finding> f = run("report_finding", String.format(CLAIM, "r1, h1")).findings;
+        assertEquals(1, f.size());
+        assertTrue(f.get(0).isForReview());
+
+        // A refusal holds nobody's data: there the objection counts.
+        when(cb.makeHttpRequest(any(IHttpService.class), any(byte[].class))).thenReturn(msg(BANK, GET, "HTTP/1.1 403 Forbidden\n\n{\"error\":\"forbidden\"}"));
+        run("replay_as", "{\"id\":\"h1\",\"identity\":\"mehmet\"}");
+        run("compare", "{\"left\":\"h1\",\"right\":\"r2\"}");
+        assertTrue(run("report_finding", String.format(CLAIM, "r2")).findings.isEmpty());
+    }
+
+    @Test void evidenceGatheredBeforeARestartStillCountsAfterIt() throws Exception {
+        when(cb.makeHttpRequest(any(IHttpService.class), any(byte[].class))).thenReturn(msg(BANK, GET, OK));
+        when(scans.reportFindingDeduped(any(), any(), any(), any(), any())).thenReturn(true);
+        run("replay_as", "{\"id\":\"h1\",\"identity\":\"mehmet\"}");
+        run("compare", "{\"left\":\"h1\",\"right\":\"r1\"}");
+        restart();
+        assertEquals(1, run("report_finding", String.format(CLAIM, "r1")).findings.size());
+        ChatTool.Result next = run("send", raw("h1", "GET /api/orders/43 HTTP/1.1\nHost: bank.test\nCookie: sid=<redacted>\n\n"));
+        assertEquals("r2", next.id, "an id is never given out twice");
+        ArgumentCaptor<byte[]> sent = ArgumentCaptor.forClass(byte[].class);
+        verify(cb, times(2)).makeHttpRequest(any(IHttpService.class), sent.capture());
+        assertTrue(new String(sent.getValue(), StandardCharsets.UTF_8).contains("sid=s3cr3tvalue"));
+    }
+
+    @Test void aRestoredTaskIsStillHeldToTheScope() throws Exception {
+        run("read", "{\"id\":\"h1\"}");
+        restart();
+        when(cb.isInScope(any(URL.class))).thenReturn(false); // a new project starts with an empty scope
+        assertTrue(refused("send", raw("h1", "GET /a HTTP/1.1\nHost: bank.test\n\n")).contains("scope"));
+    }
+
+    @Test void hostNamesMatchExactly() {
+        assertTrue(BurpChatEnv.hostMatches(BANK, "https://bank.test/x"));
+        assertTrue(BurpChatEnv.hostMatches(BANK, "bank.test:443"));
+        assertFalse(BurpChatEnv.hostMatches(BANK, "ank.test"));
+        assertFalse(BurpChatEnv.hostMatches(BANK, "bank.test.evil.com"));
+    }
+}

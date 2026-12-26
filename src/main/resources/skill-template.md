@@ -13,7 +13,7 @@ Example: "Prove that the discount endpoint accepts a coupon for a product it doe
 
 # WHEN IT RUNS
 The `when:` line above decides which requests this skill is used on. Any of:
-jwt, id, body, econ, write, url-param, graphql, multipart, oauth, auth, or any.
+jwt, id, body, econ, write, url-param, graphql, multipart, oauth, auth, api, cache, or any.
 The skill runs when the request shows at least one of them. Leave `when:` out and the
 skill runs on every endpoint the agent tests.
 

@@ -150,13 +150,13 @@ public final class ProviderPreset {
 
     /** Hosted preset by id; unknown or blank ids fall back to {@link #CUSTOM}. */
     public static ProviderPreset hosted(String id) {
-        ProviderPreset p = id == null ? null : HOSTED.get(id.trim().toLowerCase());
+        ProviderPreset p = id == null ? null : HOSTED.get(id.trim().toLowerCase(java.util.Locale.ROOT));
         return p != null ? p : HOSTED.get(CUSTOM);
     }
 
     /** Local preset by id; unknown or blank ids fall back to {@link #LOCAL_CUSTOM}. */
     public static ProviderPreset local(String id) {
-        ProviderPreset p = id == null ? null : LOCAL.get(id.trim().toLowerCase());
+        ProviderPreset p = id == null ? null : LOCAL.get(id.trim().toLowerCase(java.util.Locale.ROOT));
         return p != null ? p : LOCAL.get(LOCAL_CUSTOM);
     }
 
@@ -166,7 +166,7 @@ public final class ProviderPreset {
      */
     public static String guessHostedId(String baseUrl) {
         if (baseUrl == null) return CUSTOM;
-        String u = baseUrl.toLowerCase();
+        String u = baseUrl.toLowerCase(java.util.Locale.ROOT);
         if (u.contains("api.anthropic.com")) return "anthropic";
         if (u.contains("generativelanguage.googleapis.com")) return "gemini";
         if (u.contains(".openai.azure.com")) return "azure";

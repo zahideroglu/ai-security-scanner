@@ -91,16 +91,31 @@ public class AuthMatrixEngine {
         // everything, which the oracle would read as DENIED ("secure") — a false negative. Auto-relogin
         // from a stored profile when possible, else warn the user to re-login.
         if (sessionKeeper != null && !targets.isEmpty()) {
-            IHttpRequestResponse canary = targets.get(0);
-            String host = hostOf(canary);
+            String host = hostOf(targets.get(0));
+            IHttpRequestResponse shared = null;
+            boolean sharedLookedUp = false;
+            int unchecked = 0;
             for (UserSession r : ordered) {
                 if (r == null || "anonymous".equals(r.roleName)) continue;
-                boolean fresh = sessionKeeper.ensureFresh(r, canary, host);
+                // The reference is a request THIS role was seen making. It used to be the first endpoint of the
+                // run, whatever that was: with a login route first, every valid session was called logged out
+                // (and a re-login was attempted for each).
+                IHttpRequestResponse reference = isLivenessReference(r.sample) ? r.sample : null;
+                if (reference == null) {
+                    if (!sharedLookedUp) { shared = sharedLivenessReference(targets); sharedLookedUp = true; }
+                    reference = shared;
+                }
+                if (reference == null) { unchecked++; continue; } // nothing can tell: make no claim
+                boolean fresh = sessionKeeper.ensureFresh(r, reference, host);
                 if (!fresh && listener != null) {
                     listener.onStageProgress(DetectionStage.EXECUTE,
                             "⚠️ '" + r.roleName + "' oturumu düşmüş ve otomatik yenilenemedi — bu rolün hücreleri "
                             + "güvenilmez; yeniden giriş yapıp tekrar çalıştırın.");
                 }
+            }
+            if (unchecked > 0 && listener != null) {
+                listener.onStageProgress(DetectionStage.EXECUTE,
+                        unchecked + " rol için oturum canlılık kontrolü atlandı (o role ait, yan etkisiz bir referans istek yok).");
             }
         }
 
@@ -229,6 +244,40 @@ public class AuthMatrixEngine {
 
     private String hostOf(IHttpRequestResponse m) {
         try { return helpers.analyzeRequest(m).getUrl().getHost(); } catch (Exception e) { return null; }
+    }
+
+    /**
+     * A request that may be replayed to see whether a session is alive: a read with no side effect, and not
+     * a login/logout/public route (those answer the same with or without a session, or end it).
+     */
+    private boolean isLivenessReference(IHttpRequestResponse m) {
+        if (m == null) return false;
+        try {
+            IRequestInfo ri = helpers.analyzeRequest(m);
+            if (!burp.scan.MethodPolicy.isSafeRead(ri.getMethod())) return false;
+            String path = ri.getUrl().getPath();
+            return !oracle.isSessionEndingPath(path) && !oracle.isBenignPath(path);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * For a role with no request of its own (added by hand): an endpoint every logged-in user can be expected
+     * to read — it answered in the history, names no single object and is not an admin route. Null when the
+     * run has no such endpoint; the caller then makes no claim about the session.
+     */
+    private IHttpRequestResponse sharedLivenessReference(List<IHttpRequestResponse> targets) {
+        for (IHttpRequestResponse t : targets) {
+            try {
+                if (!isLivenessReference(t)) continue;
+                IRequestInfo ri = helpers.analyzeRequest(t);
+                if (hasResourceId(ri) || oracle.isPrivilegedPath(ri.getUrl().getPath())) continue;
+                if (oracle.verdict(t.getResponse()) == AuthMatrix.Verdict.GRANTED) return t;
+            } catch (Exception ignore) {
+            }
+        }
+        return null;
     }
 
     private boolean isSafeMethod(String m) {

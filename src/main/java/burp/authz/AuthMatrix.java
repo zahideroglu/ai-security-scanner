@@ -60,7 +60,8 @@ public class AuthMatrix {
         public IHttpRequestResponse base;
         public String baselineBody;     // V3/BOLA: first identity's response body (for AI compare)
         public String manipulatedBody;  // V3/BOLA: second identity's response body
-        public String controlBody;      // V3/BOLA: negative control (anonymous body) — endpoint ignores identity?
+        public String controlBody;      // V3/BOLA, V2: negative control (anonymous body) — endpoint ignores identity?
+        public String unauthorizedBody; // V1/V2: what the identity that should NOT have access actually received
     }
 
     public final List<String> roles = new ArrayList<>();   // ordered; "anonymous" first

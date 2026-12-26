@@ -39,6 +39,10 @@ public class Settings {
     private String localApiUrl;
     private String localModel;
     private String localApiKey;
+    /** Local provider: let a "thinking" model reason before it answers. Off by default — the reasoning
+     *  counts against the token limit of each call, and with the limits used here such a model spent the
+     *  whole budget thinking and returned an empty answer. */
+    private boolean localThinkingEnabled;
 
     // NEW: Fast detection engine config
     private boolean fastModelEnabled;
@@ -211,6 +215,7 @@ public class Settings {
         settings.localApiUrl = "http://localhost:11434/v1";
         settings.localModel = "qwen2.5-coder:7b";
         settings.localApiKey = "";
+        settings.localThinkingEnabled = false;
 
         // Fast detection engine defaults
         settings.fastModelEnabled = true;
@@ -322,6 +327,7 @@ public class Settings {
         json.put("localApiUrl", localApiUrl);
         json.put("localModel", localModel);
         json.put("localApiKey", localApiKey);
+        json.put("localThinkingEnabled", localThinkingEnabled);
 
         // Fast detection engine settings
         json.put("fastModelEnabled", fastModelEnabled);
@@ -461,6 +467,7 @@ public class Settings {
         settings.localApiUrl = json.optString("localApiUrl", "http://localhost:11434/v1");
         settings.localModel = json.optString("localModel", "qwen2.5-coder:7b");
         settings.localApiKey = json.optString("localApiKey", "");
+        settings.localThinkingEnabled = json.optBoolean("localThinkingEnabled", false);
 
         // Fast detection engine settings
         settings.fastModelEnabled = json.optBoolean("fastModelEnabled", true);
@@ -628,6 +635,9 @@ public class Settings {
 
     public String getLocalApiKey() { return localApiKey; }
     public void setLocalApiKey(String localApiKey) { this.localApiKey = localApiKey; }
+
+    public boolean isLocalThinkingEnabled() { return localThinkingEnabled; }
+    public void setLocalThinkingEnabled(boolean v) { this.localThinkingEnabled = v; }
 
     // Fast detection engine getters/setters
     public boolean isFastModelEnabled() { return fastModelEnabled; }

@@ -1,5 +1,7 @@
 package burp.task;
 
+import burp.i18n.I18n;
+
 import burp.Finding;
 import burp.IHttpRequestResponse;
 import burp.MultiSessionTester;
@@ -44,6 +46,25 @@ class ScanStepExecutorTest {
         public List<IHttpRequestResponse> selectTargets(IHttpRequestResponse seed) {
             calls.add("targets");
             return new ArrayList<>(Arrays.asList((IHttpRequestResponse) null, null, null));
+        }
+
+        burp.recon.SessionCrawler.Outcome crawlOutcome; // null: the crawl did not run
+        List<MultiSessionTester.UserSession> rolesSeenByCrawl;
+
+        @Override
+        public burp.recon.SessionCrawler.Outcome crawl(IHttpRequestResponse seed,
+                                                       List<MultiSessionTester.UserSession> roles, StageListener l) {
+            calls.add("crawl");
+            rolesSeenByCrawl = roles;
+            return crawlOutcome;
+        }
+
+        boolean jsThrows = false;
+
+        public ScanManager.JsOutcome analyzeJavaScript(IHttpRequestResponse seed, StageListener l) {
+            calls.add("js");
+            if (jsThrows) throw new IllegalStateException("parser bug");
+            return new ScanManager.JsOutcome(7, 3, 2, Collections.<Finding>emptyList());
         }
 
         public List<Finding> probeAiFrameworks(IHttpRequestResponse seed, StageListener l) {
@@ -177,11 +198,54 @@ class ScanStepExecutorTest {
         TaskContext ctx = new TaskContext(null, new TaskOptions(false, true, false));
         for (TaskStep step : TaskPlan.stepsFor(ctx.options)) ex.execute(step, ctx, new Probe());
 
-        assertEquals(Arrays.asList("prepare", "targets", "fingerprint", "matrix writes=false",
+        assertEquals(Arrays.asList("prepare", "crawl", "js", "targets", "fingerprint", "matrix writes=false",
                 "access writes=false ai=true", "agent-model writes=false", "agent-site"), ops.calls);
         assertEquals(3, ops.targetsSeenByMatrix.size(), "the matrix reuses the surface step's targets");
         assertEquals(2, ops.rolesSeenByMatrix.size(), "and the preparation step's identities");
         assertSame(ops.model, ops.modelSeenByAgent, "the agent reuses the access step's ownership model");
+    }
+
+    @Test
+    void theCrawlWalksWithThePreparedIdentitiesAndReportsWhatItReached() throws Exception {
+        FakeOps ops = new FakeOps();
+        ScanStepExecutor ex = new ScanStepExecutor(ops);
+        TaskContext ctx = new TaskContext(null, new TaskOptions(false, true, false));
+        ex.execute(TaskStep.PREPARE, ctx, new Probe());
+        burp.recon.SessionCrawler.Outcome o = new burp.recon.SessionCrawler.Outcome();
+        o.identities = 2;
+        o.requests = 17;
+        o.scripts = 4;
+        o.skippedRisky = 3;
+        o.found.add("http://bank.test/a");
+        o.found.add("http://bank.test/b");
+        ops.crawlOutcome = o;
+
+        StepOutcome done = ex.execute(TaskStep.CRAWL, ctx, new Probe());
+        assertEquals(StepOutcome.Status.DONE, done.status);
+        assertSame(ctx.roles, ops.rolesSeenByCrawl, "the crawl uses the identities the preparation step made");
+        assertEquals(I18n.t("task.sum.crawl", 2, 17, 2, 4) + " · " + I18n.t("task.sum.crawl.risky", 3), done.summary);
+
+        ops.crawlOutcome = null;
+        assertEquals(I18n.t("task.sum.crawl.none"), ex.execute(TaskStep.CRAWL, ctx, new Probe()).summary,
+                "a crawl that sent nothing says so instead of reporting zero pages as a result");
+    }
+
+    @Test
+    void jsRunsBeforeTheTargetListAndItsFailureDoesNotCostTheTargets() throws Exception {
+        FakeOps ops = new FakeOps();
+        ScanStepExecutor ex = new ScanStepExecutor(ops);
+        TaskContext ctx = new TaskContext(null, new TaskOptions(false, true, false));
+        StepOutcome ok = ex.execute(TaskStep.SURFACE, ctx, new Probe());
+        assertEquals(Arrays.asList("js", "targets", "fingerprint"), ops.calls,
+                "endpoints the JS step verifies must already be in the site map when targets are picked");
+        assertTrue(ok.summary.contains("7"), ok.summary);
+
+        FakeOps broken = new FakeOps();
+        broken.jsThrows = true;
+        TaskContext ctx2 = new TaskContext(null, new TaskOptions(false, true, false));
+        StepOutcome still = new ScanStepExecutor(broken).execute(TaskStep.SURFACE, ctx2, new Probe());
+        assertEquals(StepOutcome.Status.DONE, still.status);
+        assertEquals(3, ctx2.targets.size());
     }
 
     @Test
