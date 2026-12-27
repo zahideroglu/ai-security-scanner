@@ -793,27 +793,48 @@ public class AIFalsePositiveFilter {
         return null;
     }
 
-    /** The whole reply is ONE fenced block (```json … ```): its content is the model's own text. */
-    private static final Pattern WHOLE_FENCE = Pattern.compile("^```[A-Za-z0-9_-]*[ \\t]*\\r?\\n?(.*?)\\s*```$",
-            Pattern.DOTALL);
-    private static final Pattern THINK = Pattern.compile("<think>.*?(?:</think>|\\z)",
-            Pattern.DOTALL | Pattern.CASE_INSENSITIVE);
+    private static final Pattern THINK_OPEN = Pattern.compile("<think>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern THINK_CLOSE = Pattern.compile("</think>", Pattern.CASE_INSENSITIVE);
+
+    /** Brace groups in one reply that turn out not to be JSON before the reply is given up as unreadable. */
+    private static final int MAX_BROKEN_OBJECTS = 500;
+
+    /**
+     * When the whole (trimmed) reply is ONE fenced block (```json … ```), its content is the model's own text:
+     * that content, else null. A plain scan, not a pattern: it reads the reply once, whatever is in it.
+     */
+    private static String wholeFence(String s) {
+        if (s.length() < 6 || !s.startsWith("```") || !s.endsWith("```")) return null;
+        int end = s.length() - 3;
+        int i = 3;
+        while (i < end && isFenceInfo(s.charAt(i))) i++;
+        while (i < end && (s.charAt(i) == ' ' || s.charAt(i) == '\t')) i++;
+        String inner = s.substring(i, end);
+        return inner.contains("```") ? null : inner.trim();
+    }
+
+    private static boolean isFenceInfo(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    }
 
     /** Top-level JSON objects of the model's own (outside quoted regions) that carry an isValidVulnerability member. */
     static List<JSONObject> verdictObjects(String content) {
         String s = content.trim();
-        Matcher whole = WHOLE_FENCE.matcher(s);
-        if (whole.matches() && !whole.group(1).contains("```")) s = whole.group(1).trim();
+        String fenced = wholeFence(s);
+        if (fenced != null) s = fenced;
         boolean[] quoted = quotedRegions(s);
         List<JSONObject> out = new ArrayList<>();
         int i = 0;
+        int broken = 0;
         while (i < s.length()) {
+            // Each broken group costs a scan of the rest. A reply made of them holds no verdict: fail closed.
+            if (broken > MAX_BROKEN_OBJECTS) return new ArrayList<>();
             if (s.charAt(i) != '{' || quoted[i] || precededByQuote(s, i)) { i++; continue; }
             int end = matchingBrace(s, i);
-            if (end < 0) { i++; continue; }
+            if (end < 0) { broken++; i++; continue; }
             JSONObject o = null;
             try { o = new JSONObject(s.substring(i, end + 1)); } catch (Exception ignore) { /* not JSON */ }
-            if (o == null) { i++; continue; }
+            if (o == null) { broken++; i++; continue; }
             if (o.has("isValidVulnerability")) out.add(o);
             i = end + 1; // nested objects belong to this one; never read them as separate verdicts
         }
@@ -824,15 +845,21 @@ public class AIFalsePositiveFilter {
     private static boolean[] quotedRegions(String s) {
         int n = s.length();
         boolean[] q = new boolean[n];
-        Matcher t = THINK.matcher(s);
-        while (t.find()) mark(q, t.start(), t.end());
+        Matcher open = THINK_OPEN.matcher(s);
+        Matcher close = THINK_CLOSE.matcher(s);
         int i = 0;
+        while (open.find(i)) { // think blocks (an unterminated one runs to the end)
+            int stop = close.find(open.end()) ? close.end() : n;
+            mark(q, open.start(), stop);
+            i = stop;
+        }
+        i = 0;
         while (i < n) { // fenced blocks (an unterminated fence runs to the end)
-            int open = s.indexOf("```", i);
-            if (open < 0) break;
-            int close = s.indexOf("```", open + 3);
-            int stop = close < 0 ? n : close + 3;
-            mark(q, open, stop);
+            int from = s.indexOf("```", i);
+            if (from < 0) break;
+            int to = s.indexOf("```", from + 3);
+            int stop = to < 0 ? n : to + 3;
+            mark(q, from, stop);
             i = stop;
         }
         for (i = 0; i < n; i++) { // inline `code` spans on one line

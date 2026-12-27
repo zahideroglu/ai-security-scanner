@@ -187,8 +187,9 @@ public final class TaskBoard implements TaskListener {
         return COUNTER.matcher(line).replaceAll("#/#");
     }
 
+    /** Lengths are bounded (no counter has ten digits), so a long run of digits cannot slow the match down. */
     private static final java.util.regex.Pattern COUNTER =
-            java.util.regex.Pattern.compile("(?<![\\w/.])\\d+\\s*/\\s*\\d+(?![\\w/.])");
+            java.util.regex.Pattern.compile("(?<![\\w/.])\\d{1,9}\\s{0,4}/\\s{0,4}\\d{1,9}(?![\\w/.])");
 
     @Override
     public void onStepStatus(TaskStep step, String status) {

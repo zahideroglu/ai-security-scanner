@@ -12,6 +12,9 @@ import java.util.regex.*;
  */
 public class ResponseAnalyzer {
     
+    /** "1.2" somewhere in the text. One digit on each side is enough, and leaves nothing to backtrack over. */
+    private static final Pattern VERSION_NUMBER = Pattern.compile("\\d\\.\\d");
+
     private double minConfidence;
     
     public ResponseAnalyzer(double minConfidence) {
@@ -61,12 +64,11 @@ public class ResponseAnalyzer {
             text = text.replaceAll("```json\\s*", "");
             text = text.replaceAll("```\\s*", "");
             
-            // Find JSON object
-            Pattern pattern = Pattern.compile("\\{.*\\}", Pattern.DOTALL);
-            Matcher matcher = pattern.matcher(text);
-            
-            if (matcher.find()) {
-                return new JSONObject(matcher.group());
+            // Find JSON object: from the first "{" to the last "}" (index lookups stay linear on any reply)
+            int start = text.indexOf('{');
+            int end = text.lastIndexOf('}');
+            if (start >= 0 && end > start) {
+                return new JSONObject(text.substring(start, end + 1));
             }
             
             return null;
@@ -149,7 +151,7 @@ public class ResponseAnalyzer {
         Matcher serverMatcher = serverPattern.matcher(content);
         if (serverMatcher.find()) {
             String serverHeader = serverMatcher.group(1).trim();
-            if (serverHeader.matches(".*\\d+\\.\\d+.*")) {  // Has version number
+            if (VERSION_NUMBER.matcher(serverHeader).find()) {
                 findings.add(new Finding(
                     "Server Version Disclosure",
                     "Low",

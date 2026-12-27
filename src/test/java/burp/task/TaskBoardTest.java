@@ -443,4 +443,18 @@ class TaskBoardTest {
         assertEquals(Arrays.asList(proven), b.confirmed(), "only the finding a deterministic check proved counts as confirmed");
         assertEquals(Arrays.asList(modelOnly), b.review());
     }
+
+    @Test
+    void onlyStandaloneCountersShareAShape() {
+        assertEquals("Matris: #/# bitti", TaskBoard.shapeOf("Matris: 12/19 bitti"));
+        assertEquals("Matris: #/#", TaskBoard.shapeOf("Matris: 3 / 19"));
+        assertEquals("GET /api/12/19", TaskBoard.shapeOf("GET /api/12/19"));
+        assertEquals("v1.2/3", TaskBoard.shapeOf("v1.2/3"));
+        assertEquals("12/19.5", TaskBoard.shapeOf("12/19.5"));
+        char[] digits = new char[300_000];
+        java.util.Arrays.fill(digits, '0');
+        String longRun = new String(digits);
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(3),
+                () -> assertEquals(longRun, TaskBoard.shapeOf(longRun)));
+    }
 }
