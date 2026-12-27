@@ -5,6 +5,7 @@ import burp.i18n.I18n;
 import burp.report.ReproExporter;
 import burp.report.ReproStep;
 import burp.task.AiReadiness;
+import burp.task.ManualTarget;
 import burp.task.ScanTask;
 import burp.task.TaskBoard;
 import burp.task.TaskListener;
@@ -43,6 +44,12 @@ public class TaskPanel extends JPanel {
     public interface Host {
         /** Hosts the user can pick, best choice first. Called off the EDT. */
         List<Target> targets();
+
+        /**
+         * The target for an address the user typed, with a plain GET as its starting request. Sends nothing.
+         * Null when no request can be built for it. EDT.
+         */
+        default Target manual(ManualTarget address) { return null; }
 
         /** The facts the start card states. Called on the EDT; must be quick. */
         Facts facts();
@@ -87,11 +94,25 @@ public class TaskPanel extends JPanel {
         public final String label;
         public final IHttpRequestResponse seed;
         public final boolean inScope;
+        /** The address the user typed; null for a target that comes from captured traffic. */
+        public final ManualTarget manual;
 
         public Target(String label, IHttpRequestResponse seed, boolean inScope) {
+            this(label, seed, inScope, null);
+        }
+
+        public Target(String label, IHttpRequestResponse seed, boolean inScope, ManualTarget manual) {
             this.label = label == null ? "" : label;
             this.seed = seed;
             this.inScope = inScope;
+            this.manual = manual;
+        }
+
+        /** Captured traffic (or a typed address) of the same scheme, host and port as {@code address}? */
+        boolean isAt(ManualTarget address) {
+            if (manual != null) return address.sameOrigin(manual.protocol, manual.host, manual.port);
+            IHttpService s = seed == null ? null : seed.getHttpService();
+            return s != null && address.sameOrigin(s.getProtocol(), s.getHost(), s.getPort());
         }
     }
 
@@ -167,6 +188,12 @@ public class TaskPanel extends JPanel {
     private JPanel factsBox;
     private JButton startBtn;
     private Target preselect;
+    /** Addresses the user typed in this session, newest first. They stay in the list across refreshes. EDT only. */
+    private final List<Target> typedTargets = new ArrayList<>();
+    private JTextField manualField;
+    private JButton manualBtn;
+    /** Why the typed address was refused (i18n key); null when there is nothing to say. */
+    private String manualProblem;
     /** A connection check is running (EDT only): Start waits for it. */
     private boolean aiChecking;
 
@@ -303,6 +330,31 @@ public class TaskPanel extends JPanel {
         targetRow.add(targetCombo, BorderLayout.CENTER);
         targetRow.add(refreshBtn, BorderLayout.EAST);
         card.add(left(targetRow));
+        card.add(Box.createVerticalStrut(6));
+
+        // or an address with no traffic yet
+        manualField = new JTextField();
+        manualField.putClientProperty("JTextField.placeholderText", I18n.t("task.ui.manual.placeholder"));
+        manualField.setToolTipText(I18n.t("task.ui.manual.tip"));
+        manualField.getAccessibleContext().setAccessibleName(I18n.t("task.ui.manual.tip"));
+        manualField.addActionListener(e -> addTyped());
+        manualField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { typedChanged(); }
+            @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { typedChanged(); }
+            @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { }
+        });
+        manualBtn = new JButton(I18n.t("task.ui.manual.add"));
+        manualBtn.setToolTipText(I18n.t("task.ui.manual.add.tip"));
+        manualBtn.setFocusPainted(false);
+        manualBtn.addActionListener(e -> addTyped());
+        int side = Math.max(refreshBtn.getPreferredSize().width, manualBtn.getPreferredSize().width);
+        refreshBtn.setPreferredSize(new Dimension(side, refreshBtn.getPreferredSize().height));
+        manualBtn.setPreferredSize(new Dimension(side, manualBtn.getPreferredSize().height));
+        JPanel manualRow = new JPanel(new BorderLayout(8, 0));
+        manualRow.setOpaque(false);
+        manualRow.add(manualField, BorderLayout.CENTER);
+        manualRow.add(manualBtn, BorderLayout.EAST);
+        card.add(left(manualRow));
         card.add(Box.createVerticalStrut(5));
         targetHint = new PlainLabel(" ");
         targetHint.setFont(sized(-1f, Font.PLAIN));
@@ -683,7 +735,6 @@ public class TaskPanel extends JPanel {
         pendingLoads++;
         refreshBtn.setEnabled(false);
         targetHint.setText(I18n.t("task.ui.target.loading"));
-        final Target wanted = preselect;
         Thread t = new Thread(() -> {
             List<Target> found;
             try {
@@ -692,7 +743,8 @@ public class TaskPanel extends JPanel {
                 found = null;
             }
             final List<Target> list = found == null ? new ArrayList<Target>() : found;
-            SwingUtilities.invokeLater(() -> fillTargets(list, wanted));
+            // The selection is read when the list arrives: an address typed meanwhile must not be lost.
+            SwingUtilities.invokeLater(() -> fillTargets(list, preselect));
         }, "task-targets");
         t.setDaemon(true);
         t.start();
@@ -700,6 +752,20 @@ public class TaskPanel extends JPanel {
 
     private void fillTargets(List<Target> list, Target wanted) {
         if (pendingLoads > 0) pendingLoads--;
+        // Once a typed host has traffic of its own, its captured request (session, headers) is the better start.
+        for (Target t : list) {
+            if (t == null || t.seed == null) continue;
+            for (int i = typedTargets.size() - 1; i >= 0; i--) {
+                Target typed = typedTargets.get(i);
+                if (!typed.manual.rootOnly() || !t.isAt(typed.manual)) continue;
+                typedTargets.remove(i);
+                if (wanted == typed) preselect = wanted = t;
+            }
+        }
+        // A refresh keeps what the user picked in the meantime instead of jumping back to the offered target.
+        Target before = selectedTarget();
+        boolean movedAway = wanted != null && before != null && before != wanted
+                && ((DefaultComboBoxModel<Target>) targetCombo.getModel()).getIndexOf(wanted) >= 0;
         DefaultComboBoxModel<Target> model = new DefaultComboBoxModel<>();
         Target select = null;
         if (wanted != null) {
@@ -707,16 +773,105 @@ public class TaskPanel extends JPanel {
             model.addElement(wanted);
             select = wanted;
         }
+        for (Target t : typedTargets) if (t != wanted) model.addElement(t);
         for (Target t : list) {
             if (t == null || t.seed == null) continue;
             if (wanted != null && wanted.label.equals(t.label)) continue;
             model.addElement(t);
+        }
+        for (int i = 0; movedAway && i < model.getSize(); i++) {
+            if (model.getElementAt(i).label.equals(before.label)) select = model.getElementAt(i);
         }
         targetCombo.setModel(model);
         if (select != null) targetCombo.setSelectedItem(select);
         else if (model.getSize() > 0) targetCombo.setSelectedIndex(0);
         refreshBtn.setEnabled(!aiChecking);
         renderStartState();
+    }
+
+    private String typedAddress() { return manualField == null ? "" : manualField.getText().trim(); }
+
+    /** The text changed: what was wrong with it no longer applies, and Start follows it. */
+    private void typedChanged() {
+        manualProblem = null;
+        renderTargetHint();
+        startBtnFollows();
+    }
+
+    private void startBtnFollows() {
+        if (startBtn != null) startBtn.setEnabled(!aiChecking && (selectedTarget() != null || !typedAddress().isEmpty()));
+    }
+
+    /**
+     * Put the typed address into the list and select it. False, with the reason on the card and the text left
+     * as it is, when it is not an address a task can start from. Sends nothing.
+     */
+    private boolean addTyped() {
+        if (aiChecking || board.phase() == TaskBoard.Phase.RUNNING) return false;
+        String text = typedAddress();
+        if (text.isEmpty()) return false;
+        Target found = null;
+        try {
+            ManualTarget address = ManualTarget.parse(text);
+            if (address.rootOnly()) found = listed(address);
+            if (found == null) {
+                found = host.manual(address);
+                if (found == null || found.seed == null) throw new IllegalStateException("no request for the address");
+                for (int i = typedTargets.size() - 1; i >= 0; i--) {
+                    if (typedTargets.get(i).label.equals(found.label)) {
+                        targetCombo.removeItem(typedTargets.remove(i));
+                    }
+                }
+                typedTargets.add(0, found);
+                targetCombo.insertItemAt(found, 0);
+            }
+        } catch (ManualTarget.Refused e) {
+            manualProblem = e.key;
+        } catch (RuntimeException e) {
+            manualProblem = "task.ui.manual.invalid";
+        }
+        if (manualProblem != null) {
+            renderTargetHint();
+            return false;
+        }
+        preselect = found;
+        targetCombo.setSelectedItem(found);
+        manualField.setText("");
+        renderStartState();
+        return true;
+    }
+
+    /** The entry the list already has for a bare host: the same origin, or the same host when no scheme was typed. */
+    private Target listed(ManualTarget address) {
+        Target sameHost = null;
+        for (int i = 0; i < targetCombo.getItemCount(); i++) {
+            Target t = targetCombo.getItemAt(i);
+            if (t.manual != null && !t.manual.rootOnly()) continue;
+            if (t.isAt(address)) return t;
+            IHttpService s = t.manual != null || t.seed == null ? null : t.seed.getHttpService();
+            if (sameHost == null && s != null && !address.schemeTyped && address.defaultPort()
+                    && address.host.equalsIgnoreCase(s.getHost()) && t.label.equalsIgnoreCase(address.host)) {
+                sameHost = t;
+            }
+        }
+        return sameHost;
+    }
+
+    private void renderTargetHint() {
+        Target target = selectedTarget();
+        boolean warn = false;
+        String text = " ";
+        if (manualProblem != null) {
+            text = I18n.t(manualProblem);
+            warn = true;
+        } else if (target == null) {
+            text = I18n.t("task.ui.target.empty");
+        } else if (!target.inScope) {
+            text = I18n.t(target.manual != null ? "task.ui.manual.outOfScope" : "task.ui.target.outOfScope");
+            warn = true;
+        }
+        targetHint.setText(text);
+        targetHint.setForeground(warn ? ColorScheme.WARNING_ORANGE : ColorScheme.TEXT_SECONDARY);
     }
 
     private Target selectedTarget() {
@@ -734,13 +889,7 @@ public class TaskPanel extends JPanel {
             facts = null;
         }
         if (facts == null) facts = new Facts(0, 0, null, false);
-        Target target = selectedTarget();
-
-        if (target == null) targetHint.setText(I18n.t("task.ui.target.empty"));
-        else if (!target.inScope) targetHint.setText(I18n.t("task.ui.target.outOfScope"));
-        else targetHint.setText(" ");
-        targetHint.setForeground(target != null && !target.inScope
-                ? ColorScheme.WARNING_ORANGE : ColorScheme.TEXT_SECONDARY);
+        renderTargetHint();
 
         // plan — exactly what the task will run under these options
         TaskOptions o = new TaskOptions(false, facts.aiUsable(), facts.heuristic, facts.aiUnreachable());
@@ -793,7 +942,7 @@ public class TaskPanel extends JPanel {
             factsBox.add(left(row));
         }
 
-        startBtn.setEnabled(target != null && !aiChecking);
+        startBtnFollows();
         planBox.revalidate();
         factsBox.revalidate();
         repaint();
@@ -849,9 +998,11 @@ public class TaskPanel extends JPanel {
     private void setStartInputsEnabled(boolean on) {
         if (targetCombo != null) targetCombo.setEnabled(on);
         if (refreshBtn != null) refreshBtn.setEnabled(on);
+        if (manualField != null) manualField.setEnabled(on);
+        if (manualBtn != null) manualBtn.setEnabled(on);
         if (readOnlyRadio != null) readOnlyRadio.setEnabled(on);
         if (testEnvRadio != null) testEnvRadio.setEnabled(on);
-        if (startBtn != null) startBtn.setEnabled(on && selectedTarget() != null);
+        if (startBtn != null) startBtn.setEnabled(on && (selectedTarget() != null || !typedAddress().isEmpty()));
     }
 
     private JComponent factRow(String text, boolean warn, String linkText, Runnable link) {
@@ -883,6 +1034,8 @@ public class TaskPanel extends JPanel {
 
     private void startClicked() {
         if (board.phase() == TaskBoard.Phase.RUNNING || aiChecking) return;
+        // An address left in the box is what the user means to scan, not whatever the list still shows.
+        if (!typedAddress().isEmpty() && !addTyped()) return;
         final Target target = selectedTarget();
         if (target == null || target.seed == null) return;
         final boolean testEnv = testEnvRadio.isSelected();

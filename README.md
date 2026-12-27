@@ -345,7 +345,7 @@ If none is set, the relevant field is simply blank until you fill it in. See `bu
    - **Tara — Sadece bu istek (hızlı)** — fast deterministic scan + AI playbook for the selected request only.
    - **Add Session (rol ekle — opsiyonel)** — manually add a role cookie/header to improve matrix accuracy.
    - **Login isteği olarak kaydet** — store the selected request as a login for session renewal.
-6. Watch those runs under **Advanced → Full scan** and **Advanced → Other scans**. Findings collect in **Findings** and Burp **Issues**.
+6. **Advanced → Full scan** can also be started directly: pick a target from the Proxy history or type an address. Watch those runs there and **Advanced → Other scans**. Findings collect in **Findings** and Burp **Issues**.
 7. **Advanced → Authorization Matrix**: review the colour-coded role × endpoint grid; export as CSV or HTML.
 8. **Advanced → Copilot**: act on Opportunities, watch the hunter's budget meter / kill switch, ask endpoint-specific questions.
 
@@ -543,12 +543,16 @@ src/main/resources/
 
 ## 📝 Changelog
 
-### Unreleased — Security fixes
+### Unreleased
 
-- **Enterprise Gateway now verifies the server certificate.** Before, verification was always skipped, so anyone able to intercept the connection could read the user name, password and client secret. If your gateway or token server uses an internal CA, add that CA to the trust store of the Java that runs Burp; until then the connection is refused, nothing is sent, and the error names the file.
-- **Hostile text can no longer keep the scanner busy.** Reading a model reply, a `Server` header or a progress line now takes time proportional to its length. A reply with more than 500 broken JSON objects gives needs-review instead of a verdict.
+- **Full scan: type the target.** The start card takes an address that has no Proxy traffic yet (`example.com`, `example.com:8443` or a full http/https URL). Adding it sends nothing. An address outside Burp's scope is added to the scope only after you confirm it on start, because the crawl, JavaScript and agent steps never send to a host that is out of scope.
+- A refresh of the target list keeps the target you picked.
 
 ### v2.2 (2026-12-25) — Task conversation · tasks that survive a restart · JavaScript analysis
+
+**Security**
+- **Enterprise Gateway now verifies the server certificate.** Before, verification was always skipped, so anyone able to intercept the connection could read the user name, password and client secret. If your gateway or token server uses an internal CA, add that CA to the trust store of the Java that runs Burp; until then the connection is refused, nothing is sent, and the error names the file.
+- **Hostile text can no longer keep the scanner busy.** Reading a model reply, a `Server` header or a progress line now takes time proportional to its length. A reply with more than 500 broken JSON objects gives needs-review instead of a verdict.
 
 **Task tab: a conversation with an agent that has tools**
 - The **Task** tab is now an ongoing conversation (`burp.chat`, `ChatPanel`). You say what you want; the agent reads the site map and Proxy history, sends changed requests, replays them as another saved identity, compares responses, starts the built-in checks (signed-in crawl, JavaScript analysis, identities, authorization matrix, cross-account access), opens requests in Repeater and files findings.
