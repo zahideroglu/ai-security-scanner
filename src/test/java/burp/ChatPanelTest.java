@@ -463,6 +463,24 @@ class ChatPanelTest {
         assertEquals(AgentControl.Mode.MANUAL, c.mode());
     }
 
+    /** The user wrote "bank.test test et" with an empty history, then browsed: the newest host was an analytics server. */
+    @Test
+    void browsingLaterDoesNotTurnARunningTaskToSomeOtherHost() throws Exception {
+        Talk t = new Talk("Önce siteyi gez.");
+        FakeHost h = new FakeHost(t);
+        h.targets = Collections.emptyList();
+        open(h);
+        write("bankayı test et");
+        untilShown("Önce siteyi gez.");
+        h.targets = Arrays.asList(new TaskPanel.Target("analytics.test", null, false), new TaskPanel.Target("bank.test", null, false));
+        edt(() -> {
+            JComboBox<?> box = all(panel, JComboBox.class).get(0);
+            for (javax.swing.event.PopupMenuListener l : box.getPopupMenuListeners()) l.popupMenuWillBecomeVisible(null);
+        });
+        until(() -> !panel.loadingChoices());
+        assertEquals("", t.c.target(), "nobody chose that host");
+    }
+
     // ------------------------------------------------------------------ the feed
 
     @Test

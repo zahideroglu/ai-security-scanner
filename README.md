@@ -545,6 +545,8 @@ src/main/resources/
 
 ### Unreleased
 
+- **Task: start without any Proxy traffic.** Name the site in your message ("test example.com") and it becomes the task's target. The agent can fetch the first page itself with the new `open` tool: one plain GET, no session. If the host is outside Burp's scope, the approval card shows the request and says that approving also adds the host to the scope. The built-in checks can start from that page.
+- **Task: it carries on after you browse.** A running task without a target no longer turns to whichever host was captured last (often an analytics server). With each message the agent gets a fresh count of the target's captured traffic, so an earlier "nothing found" does not stand. Hosts outside the scope that do not belong to the target's site are counted, not named, in that note.
 - **Full scan: type the target.** The target field is a list and a text field in one: pick a captured host, or type an address that has no Proxy traffic yet (`example.com`, `example.com:8443` or a full http/https URL). Choosing it sends nothing. An address outside Burp's scope is added to the scope only after you confirm it on start, because the crawl, JavaScript and agent steps never send to a host that is out of scope.
 - A refresh of the target list keeps the target you picked.
 

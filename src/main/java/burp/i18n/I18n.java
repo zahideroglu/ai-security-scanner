@@ -1336,7 +1336,9 @@ public final class I18n {
         put("chat.scan.login", "Önce kayıtlı giriş profilleriyle oturum açılır (giriş isteği POST olabilir).", "Signs in with the saved login profiles first (a login request may be a POST).");
         put("chat.scan.foreign", "{0} bu görevin hedefi değil ve istek veriyi değiştirebilir.", "{0} is not this task's target, and the request can change data.");
         put("chat.scan.newhost", "{0} kimliğinin oturum bilgisi bu görevde ilk kez {1} adresine gidecek.", "The credentials of {0} go to {1} for the first time in this task.");
+        put("chat.open.scope", "Onaylarsan {0} Burp'ün hedef kapsamına eklenir ve aşağıdaki istek gönderilir.", "If you approve, {0} is added to Burp's target scope and the request below is sent.");
         put("chat.r.endpoints", "{0} uç", "{0} endpoints");
+        put("chat.r.nothing", "Bu hosttan henüz trafik yok", "No traffic from this host yet");
         put("chat.r.nomatch", "Eşleşme yok, tüm liste: {0}", "No match, full list: {0}");
         put("chat.r.messages", "{0} mesaj", "{0} messages");
         put("chat.r.read", "{0} karakter", "{0} characters");
@@ -1387,7 +1389,7 @@ public final class I18n {
         put("chat.ui.input", "Ne yapılmasını istediğini yaz. Komutlar için / yaz.", "Write what you want done. Type / for commands.");
         put("chat.ui.input.name", "Mesaj", "Message");
         put("chat.ui.target", "Hedef", "Target");
-        put("chat.ui.target.none", "Proxy geçmişinde hedef yok", "No target in Proxy history");
+        put("chat.ui.target.none", "Hedef yok: adresi mesaja yaz", "No target: name it in a message");
         put("chat.ui.mode", "Kontrol modu", "Control mode");
         put("chat.ui.mode.manual", "Manuel", "Manual");
         put("chat.ui.mode.smart", "Akıllı", "Smart");

@@ -92,6 +92,40 @@ class ConversationTest {
         assertEquals(4, m.prompts.get(1).size()); // system, ilk, bir, ikinci
     }
 
+    @Test void theHostTheUserNamesIsTheTargetUnlessTheyChoseOne() {
+        Conversation c = talk(new Script().then("bir", "iki", "üç"), new Tool(Risk.NONE));
+        c.suggestTarget("newest.test");
+        assertEquals("newest.test", c.target());
+        c.setTestEnv(true);
+        c.submit("magaza.app'i test et"); idle(c);
+        assertEquals("magaza.app", c.target());
+        assertFalse(c.isTestEnv(), "that was said about the other host");
+        c.submit("bir de other.test var"); idle(c);
+        assertEquals("magaza.app", c.target(), "a later mention does not move the task");
+
+        Conversation picked = talk(new Script().then("bir"), new Tool(Risk.NONE));
+        picked.setTarget("chosen.test");
+        picked.submit("magaza.app ile karşılaştır"); idle(picked);
+        assertEquals("chosen.test", picked.target());
+
+        Conversation begun = talk(new Script().then("bir"), new Tool(Risk.NONE));
+        begun.submit("merhaba"); idle(begun);
+        begun.suggestTarget("newest.test");
+        assertEquals("", begun.target());
+    }
+
+    @Test void onlyAHostIsReadAsAHost() {
+        assertEquals("magaza.app", NamedHost.in("magaza.app test et"));
+        assertEquals("magaza.app", NamedHost.in("Şunu tara: https://magaza.app/giris?x=1."));
+        assertEquals("bank.test:8443", NamedHost.in("(bank.test:8443) bak"));
+        assertEquals("10.0.0.5", NamedHost.in("10.0.0.5 adresi"));
+        assertEquals("localhost:3000", NamedHost.in("localhost:3000 dene"));
+        for (String s : new String[]{null, "", "giriş akışını test et.sonra raporla", "app.js ve README.md oku", "v2.2 sürümü", "/api/users.json",
+                "a@bank.test hesabı", "@a1 isteğini incele", "javascript:alert(1)"}) {
+            assertNull(NamedHost.in(s), s);
+        }
+    }
+
     @Test void messagesWrittenMeanwhileRunInOrder() {
         Script m = new Script();
         Conversation c = talk(m, new Tool(Risk.NONE));
