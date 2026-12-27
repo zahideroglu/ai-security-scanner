@@ -337,6 +337,102 @@ class BurpChatEnvTest {
         assertTrue(refused("send", raw("h1", "GET /a HTTP/1.1\nHost: bank.test\n\n")).contains("scope"));
     }
 
+    // ---- starting with nothing captured
+
+    private static final IHttpService NEW = service("new.test");
+    private static final String PAGE = "HTTP/1.1 200 OK\n\n<html>hello</html>";
+
+    /** Burp without any traffic; the scope is whatever was included. */
+    private Set<String> emptyBurp() throws Exception {
+        final Set<String> scope = new HashSet<>();
+        when(cb.getProxyHistory()).thenReturn(new IHttpRequestResponse[0]);
+        when(cb.isInScope(any(URL.class))).thenAnswer(a -> scope.contains(((URL) a.getArgument(0)).getHost()));
+        doAnswer(a -> scope.add(((URL) a.getArgument(0)).getHost())).when(cb).includeInScope(any(URL.class));
+        when(helpers.buildHttpRequest(any(URL.class))).thenAnswer(a -> { URL u = a.getArgument(0);
+            return b("GET " + u.getFile() + " HTTP/1.1\nHost: " + u.getAuthority() + "\n\n"); });
+        when(cb.makeHttpRequest(any(IHttpService.class), any(byte[].class))).thenAnswer(a -> msg(a.getArgument(0), GET, PAGE));
+        services.seeds = h -> null;
+        talk = new Conversation(t -> "", env, 20_000, 5);
+        return scope;
+    }
+
+    @Test void aTaskCanStartWithNothingCaptured() throws Exception {
+        emptyBurp();
+        String empty = run("sitemap", "{\"host\":\"new.test\"}").forModel;
+        assertTrue(empty.contains("open {\"url\":\"https://new.test/\"}"), empty);
+        assertTrue(refused("scan", "{\"kind\":\"crawl\",\"host\":\"new.test\"}").contains("open"));
+
+        ChatTool.Call c = prepare("open", "{\"url\":\"new.test\"}");
+        assertEquals(Risk.SCOPE, c.risk(), "a host outside the scope is asked in every mode");
+        assertTrue(c.preview().contains("https://new.test/") && c.preview().contains("GET / HTTP/1.1"));
+        verify(cb, never()).includeInScope(any(URL.class));
+        verify(cb, never()).makeHttpRequest(any(IHttpService.class), any(byte[].class));
+
+        ChatTool.Result r = c.run(progress);
+        assertEquals("r1", r.id);
+        assertTrue(r.forModel.contains("hello"));
+        assertEquals("new.test", talk.target());
+        String after = run("sitemap", "{}").forModel;
+        assertTrue(after.contains("r1") && !after.contains("Fetch it now"), "it must not be sent round in circles: " + after);
+        assertEquals(Risk.READ, prepare("open", "{\"url\":\"https://new.test/login\"}").risk());
+        assertEquals(Risk.READ, prepare("send", raw("r1", "GET /a HTTP/1.1\nHost: new.test\n\n")).risk(), "the next request can start from it");
+        assertEquals(Risk.SCAN, prepare("scan", "{\"kind\":\"crawl\"}").risk());
+        run("scan", "{\"kind\":\"javascript\"}");
+        verify(ops).analyzeJavaScript(argThat(s -> s.getHttpService().getHost().equals("new.test")), any());
+    }
+
+    private Risk scanRisk() throws Exception {
+        when(cb.isInScope(any(URL.class))).thenReturn(true);
+        return prepare("scan", "{\"kind\":\"crawl\"}").risk();
+    }
+
+    @Test void openSendsNothingItShouldNot() throws Exception {
+        final Set<String> scope = emptyBurp();
+        for (String u : new String[]{"file:///etc/passwd", "https://user:pw@new.test/", "https://new.test/a b", "https://new.test/logout",
+                "https://new.test/?t=<redacted>", "http://2130706433/"}) {
+            refused("open", new JSONObject().put("url", u).toString());
+        }
+        // A host the user excluded from the scope stays out although it was "included".
+        doNothing().when(cb).includeInScope(any(URL.class));
+        refused("open", "{\"url\":\"https://new.test/\"}");
+        assertTrue(scope.isEmpty());
+        when(limiter.isHostBlocked("new.test")).thenReturn(true);
+        refused("open", "{\"url\":\"https://new.test/\"}");
+        when(settings.getAgentApprovalSendRequest()).thenReturn(AgentControl.ToolPolicy.OFF);
+        assertEquals(AgentControl.ToolPolicy.OFF, env.policy("open"), "switching off sending switches this off too");
+    }
+
+    @Test void aRedirectIsToldAndNotFollowed() throws Exception {
+        emptyBurp().add("new.test");
+        when(cb.makeHttpRequest(any(IHttpService.class), any(byte[].class))).thenReturn(msg(NEW, GET, "HTTP/1.1 301 Moved\nLocation: https://www.new.test/\n\n"));
+        IResponseInfo moved = mock(IResponseInfo.class);
+        when(moved.getStatusCode()).thenReturn((short) 301);
+        when(moved.getHeaders()).thenReturn(Arrays.asList("HTTP/1.1 301 Moved", "Location: https://www.new.test/"));
+        when(helpers.analyzeResponse(any(byte[].class))).thenReturn(moved);
+        assertTrue(run("open", "{\"url\":\"https://new.test/\"}").forModel.contains("redirects to https://www.new.test/"));
+        verify(cb, times(1)).makeHttpRequest(any(IHttpService.class), any(byte[].class));
+    }
+
+    @Test void whatWasBrowsedMeanwhileIsToldWithTheNextMessage() throws Exception {
+        emptyBurp();
+        talk.setTarget("new.test");
+        assertTrue(env.situation(talk).contains("new.test: 0 messages"));
+        when(cb.getProxyHistory()).thenReturn(new IHttpRequestResponse[]{msg(NEW, GET, PAGE), msg(service("api.new.test"), GET, PAGE),
+                msg(NEW, GET, PAGE), msg(service("private-clinic.test"), GET, PAGE)});
+        String now = env.situation(talk);
+        assertTrue(now.contains("new.test: 2 messages"), now);
+        assertTrue(now.contains("api.new.test (1)"), now);
+        assertFalse(now.contains("private-clinic"), "an unrelated host is counted, not named: " + now);
+        assertTrue(now.contains("1 unrelated"), now);
+        assertTrue(run("traffic", "{}").forModel.contains("h3 GET"));
+        String map = run("sitemap", "{\"contains\":\"orders\"}").forModel;
+        assertTrue(map.contains("Proxy history does") && map.contains("h3 GET"), "an empty site map must not hide what was browsed: " + map);
+        assertEquals(Risk.SCAN, scanRisk(), "a check can start from it as well");
+        when(cb.getProxyHistory()).thenReturn(new IHttpRequestResponse[0]);
+        when(cb.getSiteMap(null)).thenReturn(new IHttpRequestResponse[]{msg(NEW, GET, PAGE)});
+        assertTrue(run("traffic", "{\"contains\":\"nope\"}").forModel.contains("site map does"));
+    }
+
     @Test void hostNamesMatchExactly() {
         assertTrue(BurpChatEnv.hostMatches(BANK, "https://bank.test/x"));
         assertTrue(BurpChatEnv.hostMatches(BANK, "bank.test:443"));

@@ -31,7 +31,7 @@ Burp AT bilgileri PortSwigger'ın Aralık 2026 belgelerinden alınmıştır. App
 **AppSecHunter**, hızlı ve deterministik bir OWASP tarama motorunu; triyaj, hakemlik (adjudication), erişim-kontrol matrisi ve yerleşik bir güvenlik asistanı için tam bir **ajan-tabanlı AI katmanıyla** birleştiren bir Burp Suite eklentisidir. **Bulut** (OpenAI-uyumlu) veya **yerel** AI modelleriyle (Ollama / LM Studio / llama.cpp) çalışır — böylece trafiğiniz makinenizden çıkmayabilir.
 
 ### 🆕 v2.2 ile gelenler
-- **Görev sekmesi artık bir sohbet:** ne test edileceğini yazarsın; ajan site haritasını, Proxy geçmişini, Repeater'ı ve hazır kontrolleri kullanır, riskli istekleri göndermeden önce tam halini gösterip sorar.
+- **Görev sekmesi artık bir sohbet:** ne test edileceğini yazarsın; ajan site haritasını, Proxy geçmişini, Repeater'ı ve hazır kontrolleri kullanır, riskli istekleri göndermeden önce tam halini gösterip sorar. Proxy boşken de başlar: "example.com test et" yazman yeter, ilk sayfayı ajan açar (kapsam dışıysa önce sorar).
 - **Görevler Burp yeniden açılınca geri gelir:** proje başına, şifreli (macOS). Hiçbir şey kendiliğinden çalışmaz, eski onaylar geçmez, 90 gün kullanılmayan görev silinir.
 - **JavaScript analizi ve oturumlu gezinti:** arayüzde görünmeyen API uçlarını, gömülü sırları ve source map'leri bulur.
 - **Yeni beceriler:** API güvenliği ve web cache deception.

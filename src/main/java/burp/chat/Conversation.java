@@ -49,6 +49,8 @@ public final class Conversation {
         AgentControl.ToolPolicy policy(String tool);
         /** The instructions of skill {@code name}, or null when there is no such skill. */
         String skill(String name);
+        /** What the surroundings know right now, told to the model with each message of the user. Empty: nothing to say. */
+        default String situation(Conversation c) { return ""; }
         /** A turn is about to start, or everything is done and the task is idle again. On the worker thread. */
         default void busy(boolean on) { }
         /** What the tools have to remember when the task is saved. Not on the worker thread, which may be working. */
@@ -93,6 +95,7 @@ public final class Conversation {
     private long createdAt = System.currentTimeMillis();
     private String title = "";
     private String target = "";
+    private boolean targetChosen;               // by the user: picked, or named in a message; not merely suggested
     private AgentControl.Mode mode = AgentControl.Mode.SMART;
     private boolean testEnv;
     private State state = State.IDLE;
@@ -236,8 +239,33 @@ public final class Conversation {
                 approvedForTask.clear();
             }
             target = h;
+            targetChosen = !h.isEmpty();
         }
         changed();
+    }
+
+    /** A default for a task nobody has written in yet. Once it has begun, only the user says what it is about. */
+    public void suggestTarget(String host) {
+        synchronized (this) {
+            if (host == null || !target.isEmpty() || !entries.isEmpty() || state != State.IDLE) return;
+            target = host;
+        }
+        changed();
+    }
+
+    /** The agent's first request of a task without a target went here. The user can still name or pick another. */
+    void assumeTarget(String host) {
+        synchronized (this) {
+            if (!target.isEmpty()) return;
+            target = host;
+        }
+        changed();
+    }
+
+    /** The user named this host in a message: it is the target, unless they already chose one. */
+    private void named(String host) {
+        synchronized (this) { if (host == null || targetChosen) return; }
+        setTarget(host);
     }
     public void rename(String t) {
         synchronized (this) { if (t != null && !t.trim().isEmpty()) title = shorten(t.trim(), 80); }
@@ -260,7 +288,7 @@ public final class Conversation {
         List<Entry> es;
         JSONArray said = new JSONArray(), waiting = new JSONArray();
         synchronized (this) {
-            o.put("title", title).put("target", target).put("mode", mode.name()).put("createdAt", createdAt)
+            o.put("title", title).put("target", target).put("targetChosen", targetChosen).put("mode", mode.name()).put("createdAt", createdAt)
                     .put("updatedAt", updatedAt).put("nextId", nextId).put("unread", unread).put("failed", lastTurnFailed)
                     .put("goal", goal).put("goalEvidence", new JSONArray(goalEvidence)).put("working", suspended || state != State.IDLE);
             if (afterStop != null) waiting.put(afterStop.text);
@@ -284,6 +312,7 @@ public final class Conversation {
             if (!entries.isEmpty() || state != State.IDLE) throw new IllegalStateException("not a new conversation");
             title = o.optString("title");
             target = o.optString("target");
+            targetChosen = o.optBoolean("targetChosen"); // older tasks do not say: a host named from now on counts
             mode = AgentControl.Mode.valueOf(o.optString("mode", AgentControl.Mode.SMART.name()));
             goal = o.optString("goal");
             JSONArray ev = o.optJSONArray("goalEvidence");
@@ -383,6 +412,7 @@ public final class Conversation {
 
     private void handle(String text) {
         add(Entry.Kind.USER, Entry.State.NONE, "", "", text);
+        named(NamedHost.in(text));
         String say = text;
         if (text.startsWith("/")) {
             int sp = text.indexOf(' ');
@@ -412,7 +442,8 @@ public final class Conversation {
                         + (rest.isEmpty() ? "apply this skill to the current target." : rest);
             }
         }
-        tell("user", say);
+        String now = env.situation(this);
+        tell("user", now == null || now.isEmpty() ? say : say + "\n\n" + now);
         turns();
     }
 

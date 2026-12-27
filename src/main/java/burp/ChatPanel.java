@@ -214,7 +214,7 @@ public class ChatPanel extends JPanel {
         Conversation c = host.create();
         if (c == null) return null;
         Page p = new Page(c);
-        if (c.target().isEmpty() && !targets.isEmpty()) c.setTarget(targets.get(0));
+        if (!targets.isEmpty()) c.suggestTarget(targets.get(0));
         add(p);
         return p;
     }
@@ -474,7 +474,7 @@ public class ChatPanel extends JPanel {
                 targets = hosts;
                 skills = found;
                 if (!targets.isEmpty()) {
-                    for (Page p : pages) if (p.c.target().isEmpty()) p.c.setTarget(targets.get(0));
+                    for (Page p : pages) p.c.suggestTarget(targets.get(0));
                 }
                 renderSlash();
                 render();
