@@ -190,8 +190,8 @@ public class TaskPanel extends JPanel {
     private Target preselect;
     /** Addresses the user typed in this session, newest first. They stay in the list across refreshes. EDT only. */
     private final List<Target> typedTargets = new ArrayList<>();
-    private JTextField manualField;
-    private JButton manualBtn;
+    /** The text part of {@link #targetCombo}: what it says is what will be scanned. */
+    private JTextField targetField;
     /** Why the typed address was refused (i18n key); null when there is nothing to say. */
     private String manualProblem;
     /** A connection check is running (EDT only): Start waits for it. */
@@ -318,9 +318,27 @@ public class TaskPanel extends JPanel {
         // target
         card.add(left(sectionLabel(I18n.t("task.ui.target"))));
         card.add(Box.createVerticalStrut(6));
-        targetCombo = new JComboBox<>();
+        // One field: pick a captured host from its list, or type an address over it.
+        targetCombo = new JComboBox<>(new TargetModel());
         targetCombo.setRenderer(new TargetRenderer());
-        targetCombo.addActionListener(e -> renderStartState());
+        targetCombo.setEditor(new TargetEditor());
+        targetCombo.setEditable(true);
+        targetField = (JTextField) targetCombo.getEditor().getEditorComponent();
+        for (JComponent c : new JComponent[]{targetCombo, targetField}) {
+            c.putClientProperty("JTextField.placeholderText", I18n.t("task.ui.manual.placeholder"));
+            c.setToolTipText(I18n.t("task.ui.manual.tip"));
+            c.getAccessibleContext().setAccessibleName(I18n.t("task.ui.target"));
+        }
+        targetField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { typedChanged(); }
+            @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { typedChanged(); }
+            @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { }
+        });
+        targetCombo.addActionListener(e -> {
+            // "Edited" is Enter, or the focus leaving the field; anything else is a choice from the list.
+            if ("comboBoxEdited".equals(e.getActionCommand())) takeTyped();
+            else renderStartState();
+        });
         refreshBtn = new JButton(I18n.t("task.ui.target.refresh"));
         refreshBtn.setToolTipText(I18n.t("task.ui.target.refresh.tip"));
         refreshBtn.setFocusPainted(false);
@@ -330,31 +348,6 @@ public class TaskPanel extends JPanel {
         targetRow.add(targetCombo, BorderLayout.CENTER);
         targetRow.add(refreshBtn, BorderLayout.EAST);
         card.add(left(targetRow));
-        card.add(Box.createVerticalStrut(6));
-
-        // or an address with no traffic yet
-        manualField = new JTextField();
-        manualField.putClientProperty("JTextField.placeholderText", I18n.t("task.ui.manual.placeholder"));
-        manualField.setToolTipText(I18n.t("task.ui.manual.tip"));
-        manualField.getAccessibleContext().setAccessibleName(I18n.t("task.ui.manual.tip"));
-        manualField.addActionListener(e -> addTyped());
-        manualField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
-            @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { typedChanged(); }
-            @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { typedChanged(); }
-            @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { }
-        });
-        manualBtn = new JButton(I18n.t("task.ui.manual.add"));
-        manualBtn.setToolTipText(I18n.t("task.ui.manual.add.tip"));
-        manualBtn.setFocusPainted(false);
-        manualBtn.addActionListener(e -> addTyped());
-        int side = Math.max(refreshBtn.getPreferredSize().width, manualBtn.getPreferredSize().width);
-        refreshBtn.setPreferredSize(new Dimension(side, refreshBtn.getPreferredSize().height));
-        manualBtn.setPreferredSize(new Dimension(side, manualBtn.getPreferredSize().height));
-        JPanel manualRow = new JPanel(new BorderLayout(8, 0));
-        manualRow.setOpaque(false);
-        manualRow.add(manualField, BorderLayout.CENTER);
-        manualRow.add(manualBtn, BorderLayout.EAST);
-        card.add(left(manualRow));
         card.add(Box.createVerticalStrut(5));
         targetHint = new PlainLabel(" ");
         targetHint.setFont(sized(-1f, Font.PLAIN));
@@ -766,7 +759,7 @@ public class TaskPanel extends JPanel {
         Target before = selectedTarget();
         boolean movedAway = wanted != null && before != null && before != wanted
                 && ((DefaultComboBoxModel<Target>) targetCombo.getModel()).getIndexOf(wanted) >= 0;
-        DefaultComboBoxModel<Target> model = new DefaultComboBoxModel<>();
+        TargetModel model = new TargetModel();
         Target select = null;
         if (wanted != null) {
             // The request the user right-clicked is the seed; it replaces that host's automatic pick.
@@ -782,14 +775,22 @@ public class TaskPanel extends JPanel {
         for (int i = 0; movedAway && i < model.getSize(); i++) {
             if (model.getElementAt(i).label.equals(before.label)) select = model.getElementAt(i);
         }
+        // Text the user is still typing is not the list's to replace.
+        String typing = typedAddress();
+        String problem = manualProblem;
+        boolean keep = !typing.isEmpty() && (before == null || !typing.equals(before.label));
         targetCombo.setModel(model);
         if (select != null) targetCombo.setSelectedItem(select);
         else if (model.getSize() > 0) targetCombo.setSelectedIndex(0);
+        if (keep) {
+            targetField.setText(typing);
+            manualProblem = problem;
+        }
         refreshBtn.setEnabled(!aiChecking);
         renderStartState();
     }
 
-    private String typedAddress() { return manualField == null ? "" : manualField.getText().trim(); }
+    private String typedAddress() { return targetField == null ? "" : targetField.getText().trim(); }
 
     /** The text changed: what was wrong with it no longer applies, and Start follows it. */
     private void typedChanged() {
@@ -799,28 +800,31 @@ public class TaskPanel extends JPanel {
     }
 
     private void startBtnFollows() {
-        if (startBtn != null) startBtn.setEnabled(!aiChecking && (selectedTarget() != null || !typedAddress().isEmpty()));
+        if (startBtn != null) startBtn.setEnabled(!aiChecking && !typedAddress().isEmpty());
     }
 
     /**
-     * Put the typed address into the list and select it. False, with the reason on the card and the text left
-     * as it is, when it is not an address a task can start from. Sends nothing.
+     * Turn the text in the field into the selected target: an entry of the list, or a new one for a typed
+     * address. False, with the reason on the card and the text left as it is, when it is not an address a task
+     * can start from. Sends nothing.
      */
-    private boolean addTyped() {
+    private boolean takeTyped() {
         if (aiChecking || board.phase() == TaskBoard.Phase.RUNNING) return false;
         String text = typedAddress();
         if (text.isEmpty()) return false;
+        if (selectedTarget() != null) return true;
         Target found = null;
+        for (int i = 0; found == null && i < targetCombo.getItemCount(); i++) {
+            if (targetCombo.getItemAt(i).label.equalsIgnoreCase(text)) found = targetCombo.getItemAt(i);
+        }
         try {
-            ManualTarget address = ManualTarget.parse(text);
-            if (address.rootOnly()) found = listed(address);
+            ManualTarget address = found != null ? null : ManualTarget.parse(text);
+            if (address != null && address.rootOnly()) found = listed(address);
             if (found == null) {
                 found = host.manual(address);
                 if (found == null || found.seed == null) throw new IllegalStateException("no request for the address");
                 for (int i = typedTargets.size() - 1; i >= 0; i--) {
-                    if (typedTargets.get(i).label.equals(found.label)) {
-                        targetCombo.removeItem(typedTargets.remove(i));
-                    }
+                    if (typedTargets.get(i).label.equals(found.label)) targetCombo.removeItem(typedTargets.remove(i));
                 }
                 typedTargets.add(0, found);
                 targetCombo.insertItemAt(found, 0);
@@ -836,7 +840,7 @@ public class TaskPanel extends JPanel {
         }
         preselect = found;
         targetCombo.setSelectedItem(found);
-        manualField.setText("");
+        targetCombo.getEditor().setItem(found); // the same entry again does not rewrite the text by itself
         renderStartState();
         return true;
     }
@@ -865,7 +869,10 @@ public class TaskPanel extends JPanel {
             text = I18n.t(manualProblem);
             warn = true;
         } else if (target == null) {
-            text = I18n.t("task.ui.target.empty");
+            // Quiet while an address is being typed; otherwise say how to get a target.
+            if (typedAddress().isEmpty()) {
+                text = I18n.t(targetCombo.getItemCount() == 0 ? "task.ui.target.empty" : "task.ui.manual.tip");
+            }
         } else if (!target.inScope) {
             text = I18n.t(target.manual != null ? "task.ui.manual.outOfScope" : "task.ui.target.outOfScope");
             warn = true;
@@ -874,9 +881,10 @@ public class TaskPanel extends JPanel {
         targetHint.setForeground(warn ? ColorScheme.WARNING_ORANGE : ColorScheme.TEXT_SECONDARY);
     }
 
+    /** The list's selection, as long as the field still says so; null while something else is typed over it. */
     private Target selectedTarget() {
         Object o = targetCombo == null ? null : targetCombo.getSelectedItem();
-        return o instanceof Target ? (Target) o : null;
+        return o instanceof Target && ((Target) o).label.equals(typedAddress()) ? (Target) o : null;
     }
 
     /** Plan, facts and the Start button follow the current selection and settings. */
@@ -998,11 +1006,9 @@ public class TaskPanel extends JPanel {
     private void setStartInputsEnabled(boolean on) {
         if (targetCombo != null) targetCombo.setEnabled(on);
         if (refreshBtn != null) refreshBtn.setEnabled(on);
-        if (manualField != null) manualField.setEnabled(on);
-        if (manualBtn != null) manualBtn.setEnabled(on);
         if (readOnlyRadio != null) readOnlyRadio.setEnabled(on);
         if (testEnvRadio != null) testEnvRadio.setEnabled(on);
-        if (startBtn != null) startBtn.setEnabled(on && (selectedTarget() != null || !typedAddress().isEmpty()));
+        if (startBtn != null) startBtn.setEnabled(on && !typedAddress().isEmpty());
     }
 
     private JComponent factRow(String text, boolean warn, String linkText, Runnable link) {
@@ -1034,8 +1040,8 @@ public class TaskPanel extends JPanel {
 
     private void startClicked() {
         if (board.phase() == TaskBoard.Phase.RUNNING || aiChecking) return;
-        // An address left in the box is what the user means to scan, not whatever the list still shows.
-        if (!typedAddress().isEmpty() && !addTyped()) return;
+        // What the field says is what the user means to scan, not whatever was selected before.
+        if (!takeTyped()) return;
         final Target target = selectedTarget();
         if (target == null || target.seed == null) return;
         final boolean testEnv = testEnvRadio.isSelected();
@@ -1835,6 +1841,23 @@ public class TaskPanel extends JPanel {
         if (scheme < 0) return u;
         int slash = u.indexOf('/', scheme + 3);
         return slash < 0 ? "/" : u.substring(slash);
+    }
+
+    /** Only targets can be selected: text typed into the field is turned into one first ({@link #takeTyped}). */
+    private static final class TargetModel extends DefaultComboBoxModel<Target> {
+        @Override public void setSelectedItem(Object o) {
+            if (o == null || o instanceof Target) super.setSelectedItem(o);
+        }
+    }
+
+    /** Shows a target as its label; what the user types stays plain text. */
+    private static final class TargetEditor extends javax.swing.plaf.basic.BasicComboBoxEditor {
+        @Override public void setItem(Object o) {
+            String text = o instanceof Target ? ((Target) o).label : "";
+            if (!text.equals(editor.getText())) editor.setText(text);
+        }
+
+        @Override public Object getItem() { return editor.getText(); }
     }
 
     private static final class TargetRenderer extends DefaultListCellRenderer {

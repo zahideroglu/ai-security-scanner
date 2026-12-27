@@ -545,7 +545,7 @@ src/main/resources/
 
 ### Unreleased
 
-- **Full scan: type the target.** The start card takes an address that has no Proxy traffic yet (`example.com`, `example.com:8443` or a full http/https URL). Adding it sends nothing. An address outside Burp's scope is added to the scope only after you confirm it on start, because the crawl, JavaScript and agent steps never send to a host that is out of scope.
+- **Full scan: type the target.** The target field is a list and a text field in one: pick a captured host, or type an address that has no Proxy traffic yet (`example.com`, `example.com:8443` or a full http/https URL). Choosing it sends nothing. An address outside Burp's scope is added to the scope only after you confirm it on start, because the crawl, JavaScript and agent steps never send to a host that is out of scope.
 - A refresh of the target list keeps the target you picked.
 
 ### v2.2 (2026-12-25) — Task conversation · tasks that survive a restart · JavaScript analysis

@@ -1221,10 +1221,13 @@ class TaskPanelTest {
     }
 
     private static JTextField addressBox(TaskPanel p) {
-        for (JTextField f : all(p, JTextField.class)) {
-            if (I18n.t("task.ui.manual.tip").equals(f.getToolTipText())) return f;
-        }
-        throw new AssertionError("no address box");
+        return (JTextField) targetList(p).getEditor().getEditorComponent();
+    }
+
+    /** Type over the field and press Enter. */
+    private static void enter(TaskPanel p, String text) {
+        addressBox(p).setText(text);
+        addressBox(p).postActionEvent();
     }
 
     @SuppressWarnings("unchecked")
@@ -1244,10 +1247,9 @@ class TaskPanelTest {
         AbstractButton start = button(p, "task.ui.start");
         assertFalse(start.isEnabled(), "nothing to start yet");
         edt(() -> {
-            addressBox(p).setText("Example.com");
-            button(p, "task.ui.manual.add").doClick();
+            enter(p, "Example.com");
             assertEquals("https://example.com", selected(p));
-            assertEquals("", addressBox(p).getText());
+            assertEquals("https://example.com", addressBox(p).getText(), "the scheme that will be used is shown");
             assertTrue(start.isEnabled());
             assertTrue(showsText(p, I18n.t("task.ui.manual.outOfScope")), "says the scope will be asked about");
         });
@@ -1256,6 +1258,40 @@ class TaskPanelTest {
         flush();
         assertEquals("https://example.com", host.started.get().label);
         assertNotNull(host.started.get().manual);
+    }
+
+    @Test
+    void thereIsOneFieldForBothWaysToChooseATarget() throws Exception {
+        TypingHost host = new TypingHost();
+        host.targets.add(new TaskPanel.Target("first.test", seedAt("https", "first.test", 443), true));
+        host.targets.add(new TaskPanel.Target("second.test", seedAt("https", "second.test", 443), true));
+        TaskPanel p = onEdt(host);
+        edt(() -> {
+            assertEquals("first.test", addressBox(p).getText());
+            targetList(p).setSelectedIndex(1);
+            assertEquals("second.test", addressBox(p).getText());
+            addressBox(p).setText("");
+            assertFalse(button(p, "task.ui.start").isEnabled(), "an emptied field is no target");
+            enter(p, "SECOND.test");
+            assertEquals("second.test", addressBox(p).getText());
+            assertTrue(host.built.isEmpty());
+            button(p, "task.ui.start").doClick();
+        });
+        flush();
+        assertEquals("second.test", host.started.get().label);
+    }
+
+    @Test
+    void aListThatArrivesDoesNotReplaceTextBeingTyped() throws Exception {
+        TypingHost host = new TypingHost();
+        host.targets.add(new TaskPanel.Target("first.test", seedAt("https", "first.test", 443), true));
+        TaskPanel p = onEdt(host);
+        edt(() -> {
+            addressBox(p).setText("half-typed.te");
+            button(p, "task.ui.target.refresh").doClick();
+        });
+        awaitTargets(p);
+        edt(() -> assertEquals("half-typed.te", addressBox(p).getText()));
     }
 
     @Test
@@ -1296,12 +1332,10 @@ class TaskPanelTest {
         host.targets.add(new TaskPanel.Target("plain.test", seedAt("http", "plain.test", 80), true));
         TaskPanel p = onEdt(host);
         edt(() -> {
-            addressBox(p).setText("plain.test");
-            button(p, "task.ui.manual.add").doClick();
+            enter(p, "plain.test");
             assertEquals("plain.test", selected(p));
             assertTrue(host.built.isEmpty(), "the captured request is the better start");
-            addressBox(p).setText("https://plain.test");
-            button(p, "task.ui.manual.add").doClick();
+            enter(p, "https://plain.test");
             assertEquals("https://plain.test", selected(p), "a typed scheme is kept");
         });
     }
@@ -1312,10 +1346,8 @@ class TaskPanelTest {
         host.targets.add(new TaskPanel.Target("other.test", seedAt("https", "other.test", 443), true));
         TaskPanel p = onEdt(host);
         edt(() -> {
-            addressBox(p).setText("a.test");
-            button(p, "task.ui.manual.add").doClick();
-            addressBox(p).setText("b.test/app");
-            button(p, "task.ui.manual.add").doClick();
+            enter(p, "a.test");
+            enter(p, "b.test/app");
             button(p, "task.ui.target.refresh").doClick();
         });
         awaitTargets(p);
@@ -1352,8 +1384,7 @@ class TaskPanelTest {
         edt(() -> {
             TaskPanel p = new TaskPanel(host);
             ref.set(p);
-            addressBox(p).setText("typed.test");
-            button(p, "task.ui.manual.add").doClick();
+            enter(p, "typed.test");
         });
         release.countDown();
         awaitTargets(ref.get());

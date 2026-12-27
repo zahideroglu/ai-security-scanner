@@ -936,10 +936,8 @@ public final class I18n {
         put("task.ui.target.refresh.tip", "Hedef listesini Proxy geçmişinden yeniden oku", "Re-read the target list from the Proxy history");
         put("task.ui.target.loading", "Proxy geçmişi okunuyor…", "Reading the Proxy history…");
         put("task.ui.target.empty", "Proxy geçmişinde hedef yok. Adresi yaz ya da Burp'ün tarayıcısıyla hedefte gezip Yenile'ye bas.", "No target in the Proxy history. Type the address, or browse the target with Burp's browser and press Refresh.");
-        put("task.ui.manual.placeholder", "Listede yoksa adresi yaz: ornek.com", "Not in the list? Type the address: example.com");
-        put("task.ui.manual.tip", "Alan adı, alan adı:port ya da tam adres. http:// yazmazsan https kullanılır. Eklemek istek göndermez.", "A host, host:port or a full address. https is used unless you type http://. Adding it sends nothing.");
-        put("task.ui.manual.add", "Ekle", "Add");
-        put("task.ui.manual.add.tip", "Yazdığın adresi hedef olarak ekle ve seç", "Add the typed address as a target and select it");
+        put("task.ui.manual.placeholder", "Listeden seç ya da adres yaz: ornek.com", "Pick from the list or type an address: example.com");
+        put("task.ui.manual.tip", "Listeden seç ya da adres yaz: ornek.com, ornek.com:8443. http:// yazmazsan https kullanılır.", "Pick from the list or type an address: example.com, example.com:8443. https is used unless you type http://.");
         put("task.ui.manual.invalid", "Bu bir adres değil. Örnek: ornek.com, ornek.com:8443 ya da https://ornek.com/uygulama", "This is not an address. Examples: example.com, example.com:8443 or https://example.com/app");
         put("task.ui.manual.scheme", "Yalnız http ve https adresleri taranabilir.", "Only http and https addresses can be scanned.");
         put("task.ui.manual.userinfo", "Adreste kullanıcı adı ya da parola olamaz. Hesabı aşağıdaki Kimlikleri yönet bağlantısından ekle.", "The address cannot hold a user name or password. Add the account with the Manage identities link below.");
