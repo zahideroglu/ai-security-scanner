@@ -1130,6 +1130,19 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             return in;
         }
 
+        /** A plain GET of the typed address, as Burp itself would write it. Nothing is sent here. */
+        @Override public TaskPanel.Target manual(burp.task.ManualTarget a) {
+            try {
+                java.net.URL u = new java.net.URL(a.protocol, a.host, a.defaultPort() ? -1 : a.port, a.file);
+                IHttpRequestResponse seed = new burp.spec.SyntheticHttpRequestResponse(helpers.buildHttpRequest(u),
+                        helpers.buildHttpService(a.host, a.port, a.protocol));
+                return new TaskPanel.Target(a.label(), seed, callbacks.isInScope(u), a);
+            } catch (Exception e) {
+                stderr.println("[!] Yazılan adres için istek kurulamadı: " + e.getClass().getSimpleName());
+                return null;
+            }
+        }
+
         @Override public TaskPanel.Facts facts() {
             Settings s = settingsManager.getSettings();
             int profiles = 0, sessions = 0;
@@ -1166,8 +1179,22 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             final boolean aiConfigured = isAiConfigured();
             final burp.task.AiReadiness.Probe probe = aiConfigured
                     ? aiReadiness.fresh(burp.task.AiReadiness.fingerprint(s)) : null;
+            final java.net.URL[] addToScope = {null};
             burp.task.TaskOptions options = burp.task.TaskGate.decide(new burp.task.TaskGate.Consents() {
-                @Override public boolean scope() { return confirmSeedScope(seed); }
+                @Override public boolean scope() {
+                    if (target.manual == null) return confirmSeedScope(seed);
+                    try {
+                        java.net.URL u = helpers.analyzeRequest(seed).getUrl();
+                        if (callbacks.isInScope(u)) return true;
+                        java.net.URL root = new java.net.URL(target.manual.origin() + "/");
+                        if (!confirmManualScope(root)) return false;
+                        addToScope[0] = root;
+                        return true;
+                    } catch (Exception e) {
+                        stderr.println("[!] Kapsam kontrolü yapılamadı, görev başlatılmadı: " + e.getMessage());
+                        return false;
+                    }
+                }
 
                 @Override public boolean intrusive() {
                     if (confirmIntrusiveIfNeeded()) return true;
@@ -1182,6 +1209,11 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
                 }
             }, testEnv, heuristicOn, aiConfigured, probe);
             if (options == null) return null;
+            // Only once every question was answered yes: a declined start must not leave the scope changed.
+            if (addToScope[0] != null) {
+                callbacks.includeInScope(addToScope[0]);
+                stdout.println("[*] Burp kapsamına eklendi: " + addToScope[0]);
+            }
             if (options.aiUnreachable) {
                 stdout.println("[*] AI modeline ulaşılamadı (" + probe.category + "): ajan adımı çalışmayacak");
             }
@@ -1328,6 +1360,17 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             stderr.println("[!] Kapsam kontrolü yapılamadı, tarama başlatılmadı: " + e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * A typed address outside Burp's scope: ask to add it. The crawl, JS and agent steps never send to a host
+     * that is out of scope, so without this the task would start and find nothing.
+     */
+    private boolean confirmManualScope(java.net.URL root) {
+        int r = JOptionPane.showConfirmDialog(mainTabbedPane, I18n.t("dialog.scope.manual", root),
+                I18n.t("dialog.scope.title"), JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (r != JOptionPane.YES_OPTION) stdout.println("[*] Görev başlatılmadı (kapsama ekleme reddedildi): " + root);
+        return r == JOptionPane.YES_OPTION;
     }
 
     /**

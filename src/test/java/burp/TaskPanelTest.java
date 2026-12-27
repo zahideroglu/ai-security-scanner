@@ -1187,4 +1187,208 @@ class TaskPanelTest {
             }
         }
     }
+
+    // ------------------------------------------------------------------ an address typed by the user
+
+    /** Captured traffic of one origin. */
+    private static IHttpRequestResponse seedAt(String protocol, String host, int port) {
+        IHttpService svc = (IHttpService) java.lang.reflect.Proxy.newProxyInstance(
+                TaskPanelTest.class.getClassLoader(), new Class<?>[]{IHttpService.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "getProtocol": return protocol;
+                        case "getHost": return host;
+                        case "getPort": return port;
+                        default: return null;
+                    }
+                });
+        return new burp.spec.SyntheticHttpRequestResponse(new byte[0], svc);
+    }
+
+    /** A host that builds targets for typed addresses the way the extension does. */
+    private static class TypingHost extends FakeHost {
+        final List<burp.task.ManualTarget> built = new CopyOnWriteArrayList<>();
+        final AtomicReference<TaskPanel.Target> started = new AtomicReference<>();
+
+        @Override public TaskPanel.Target manual(burp.task.ManualTarget a) {
+            built.add(a);
+            return new TaskPanel.Target(a.label(), seedAt(a.protocol, a.host, a.port), false, a);
+        }
+
+        @Override public ScanTask prepare(TaskPanel.Target target, boolean testEnv, TaskListener listener) {
+            started.set(target);
+            return super.prepare(target, testEnv, listener);
+        }
+    }
+
+    private static JTextField addressBox(TaskPanel p) {
+        return (JTextField) targetList(p).getEditor().getEditorComponent();
+    }
+
+    /** Type over the field and press Enter. */
+    private static void enter(TaskPanel p, String text) {
+        addressBox(p).setText(text);
+        addressBox(p).postActionEvent();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static JComboBox<TaskPanel.Target> targetList(TaskPanel p) {
+        return (JComboBox<TaskPanel.Target>) all(p, JComboBox.class).get(0);
+    }
+
+    private static String selected(TaskPanel p) {
+        Object o = targetList(p).getSelectedItem();
+        return o == null ? null : ((TaskPanel.Target) o).label;
+    }
+
+    @Test
+    void aTypedAddressCanBeStartedWithNoProxyHistory() throws Exception {
+        TypingHost host = new TypingHost();
+        TaskPanel p = onEdt(host);
+        AbstractButton start = button(p, "task.ui.start");
+        assertFalse(start.isEnabled(), "nothing to start yet");
+        edt(() -> {
+            enter(p, "Example.com");
+            assertEquals("https://example.com", selected(p));
+            assertEquals("https://example.com", addressBox(p).getText(), "the scheme that will be used is shown");
+            assertTrue(start.isEnabled());
+            assertTrue(showsText(p, I18n.t("task.ui.manual.outOfScope")), "says the scope will be asked about");
+        });
+        assertEquals(0, host.prepared.get(), "adding starts nothing");
+        edt(start::doClick);
+        flush();
+        assertEquals("https://example.com", host.started.get().label);
+        assertNotNull(host.started.get().manual);
+    }
+
+    @Test
+    void thereIsOneFieldForBothWaysToChooseATarget() throws Exception {
+        TypingHost host = new TypingHost();
+        host.targets.add(new TaskPanel.Target("first.test", seedAt("https", "first.test", 443), true));
+        host.targets.add(new TaskPanel.Target("second.test", seedAt("https", "second.test", 443), true));
+        TaskPanel p = onEdt(host);
+        edt(() -> {
+            assertEquals("first.test", addressBox(p).getText());
+            targetList(p).setSelectedIndex(1);
+            assertEquals("second.test", addressBox(p).getText());
+            addressBox(p).setText("");
+            assertFalse(button(p, "task.ui.start").isEnabled(), "an emptied field is no target");
+            enter(p, "SECOND.test");
+            assertEquals("second.test", addressBox(p).getText());
+            assertTrue(host.built.isEmpty());
+            button(p, "task.ui.start").doClick();
+        });
+        flush();
+        assertEquals("second.test", host.started.get().label);
+    }
+
+    @Test
+    void aListThatArrivesDoesNotReplaceTextBeingTyped() throws Exception {
+        TypingHost host = new TypingHost();
+        host.targets.add(new TaskPanel.Target("first.test", seedAt("https", "first.test", 443), true));
+        TaskPanel p = onEdt(host);
+        edt(() -> {
+            addressBox(p).setText("half-typed.te");
+            button(p, "task.ui.target.refresh").doClick();
+        });
+        awaitTargets(p);
+        edt(() -> assertEquals("half-typed.te", addressBox(p).getText()));
+    }
+
+    @Test
+    void startUsesTheAddressLeftInTheBoxNotTheOneInTheList() throws Exception {
+        TypingHost host = new TypingHost();
+        host.targets.add(new TaskPanel.Target("other.test", seedAt("https", "other.test", 443), true));
+        TaskPanel p = onEdt(host);
+        edt(() -> {
+            addressBox(p).setText("typed.test");
+            button(p, "task.ui.start").doClick();
+        });
+        flush();
+        assertEquals("https://typed.test", host.started.get().label);
+    }
+
+    @Test
+    void aBadAddressStartsNothingAndSaysWhy() throws Exception {
+        TypingHost host = new TypingHost();
+        host.targets.add(new TaskPanel.Target("other.test", seedAt("https", "other.test", 443), true));
+        TaskPanel p = onEdt(host);
+        edt(() -> {
+            addressBox(p).setText("https://user:pw@typed.test/");
+            button(p, "task.ui.start").doClick();
+            assertTrue(showsText(p, I18n.t("task.ui.manual.userinfo")));
+            assertEquals("https://user:pw@typed.test/", addressBox(p).getText(), "the text stays to be corrected");
+            addressBox(p).setText("typed.test");
+            assertFalse(showsText(p, I18n.t("task.ui.manual.userinfo")), "the complaint goes with the text");
+        });
+        flush();
+        assertEquals(0, host.prepared.get(), "it must not fall back to the listed target");
+        assertTrue(host.built.isEmpty());
+    }
+
+    @Test
+    void aHostAlreadyInTheListIsSelectedWithItsCapturedRequest() throws Exception {
+        TypingHost host = new TypingHost();
+        host.targets.add(new TaskPanel.Target("first.test", seedAt("https", "first.test", 443), true));
+        host.targets.add(new TaskPanel.Target("plain.test", seedAt("http", "plain.test", 80), true));
+        TaskPanel p = onEdt(host);
+        edt(() -> {
+            enter(p, "plain.test");
+            assertEquals("plain.test", selected(p));
+            assertTrue(host.built.isEmpty(), "the captured request is the better start");
+            enter(p, "https://plain.test");
+            assertEquals("https://plain.test", selected(p), "a typed scheme is kept");
+        });
+    }
+
+    @Test
+    void typedAddressesSurviveRefreshUntilTheHostHasTraffic() throws Exception {
+        TypingHost host = new TypingHost();
+        host.targets.add(new TaskPanel.Target("other.test", seedAt("https", "other.test", 443), true));
+        TaskPanel p = onEdt(host);
+        edt(() -> {
+            enter(p, "a.test");
+            enter(p, "b.test/app");
+            button(p, "task.ui.target.refresh").doClick();
+        });
+        awaitTargets(p);
+        assertEquals("https://b.test/app", selected(p));
+        assertEquals(3, targetList(p).getItemCount());
+
+        edt(() -> targetList(p).setSelectedIndex(2)); // the user moves on to the captured host
+        edt(() -> button(p, "task.ui.target.refresh").doClick());
+        awaitTargets(p);
+        assertEquals("other.test", selected(p), "a refresh keeps the user's choice");
+
+        host.targets.add(new TaskPanel.Target("a.test", seedAt("https", "a.test", 443), true));
+        host.targets.add(new TaskPanel.Target("b.test", seedAt("https", "b.test", 443), true));
+        edt(() -> button(p, "task.ui.target.refresh").doClick());
+        awaitTargets(p);
+        List<String> labels = new ArrayList<>();
+        for (int i = 0; i < targetList(p).getItemCount(); i++) labels.add(targetList(p).getItemAt(i).label);
+        assertFalse(labels.contains("https://a.test"), "replaced by the captured one: " + labels);
+        assertTrue(labels.contains("https://b.test/app"), "a typed page is not the same as the host: " + labels);
+    }
+
+    @Test
+    void anAddressTypedWhileTheListLoadsIsNotLost() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        TypingHost host = new TypingHost() {
+            @Override public List<TaskPanel.Target> targets() {
+                List<TaskPanel.Target> t = super.targets();
+                try { release.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return t;
+            }
+        };
+        host.targets.add(new TaskPanel.Target("other.test", seedAt("https", "other.test", 443), true));
+        AtomicReference<TaskPanel> ref = new AtomicReference<>();
+        edt(() -> {
+            TaskPanel p = new TaskPanel(host);
+            ref.set(p);
+            enter(p, "typed.test");
+        });
+        release.countDown();
+        awaitTargets(ref.get());
+        assertEquals("https://typed.test", selected(ref.get()));
+        assertEquals(2, targetList(ref.get()).getItemCount());
+    }
 }

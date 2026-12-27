@@ -930,12 +930,18 @@ public final class I18n {
         put("task.skip.noAi.plan", "çalışmayacak: AI modeli yapılandırılmamış", "will not run: no AI model configured");
         put("task.skip.heuristicOff.plan", "çalışmayacak: sezgisel katman kapalı", "will not run: the heuristic layer is off");
         put("task.ui.new.title", "Yeni görev", "New task");
-        put("task.ui.new.sub", "Hedefi seç ve başlat. Adımlar sırayla, kendiliğinden ilerler.", "Pick the target and start. The steps run one after another on their own.");
+        put("task.ui.new.sub", "Hedefi seç ya da yaz, sonra başlat. Adımlar sırayla, kendiliğinden ilerler.", "Pick or type the target, then start. The steps run one after another on their own.");
         put("task.ui.target", "Hedef", "Target");
         put("task.ui.target.refresh", "Yenile", "Refresh");
         put("task.ui.target.refresh.tip", "Hedef listesini Proxy geçmişinden yeniden oku", "Re-read the target list from the Proxy history");
         put("task.ui.target.loading", "Proxy geçmişi okunuyor…", "Reading the Proxy history…");
-        put("task.ui.target.empty", "Proxy geçmişinde hedef yok. Önce Burp'ün tarayıcısıyla hedefte gezin, sonra Yenile'ye bas.", "No target in the Proxy history. Browse the target with Burp's browser first, then press Refresh.");
+        put("task.ui.target.empty", "Proxy geçmişinde hedef yok. Adresi yaz ya da Burp'ün tarayıcısıyla hedefte gezip Yenile'ye bas.", "No target in the Proxy history. Type the address, or browse the target with Burp's browser and press Refresh.");
+        put("task.ui.manual.placeholder", "Listeden seç ya da adres yaz: ornek.com", "Pick from the list or type an address: example.com");
+        put("task.ui.manual.tip", "Listeden seç ya da adres yaz: ornek.com, ornek.com:8443. http:// yazmazsan https kullanılır.", "Pick from the list or type an address: example.com, example.com:8443. https is used unless you type http://.");
+        put("task.ui.manual.invalid", "Bu bir adres değil. Örnek: ornek.com, ornek.com:8443 ya da https://ornek.com/uygulama", "This is not an address. Examples: example.com, example.com:8443 or https://example.com/app");
+        put("task.ui.manual.scheme", "Yalnız http ve https adresleri taranabilir.", "Only http and https addresses can be scanned.");
+        put("task.ui.manual.userinfo", "Adreste kullanıcı adı ya da parola olamaz. Hesabı aşağıdaki Kimlikleri yönet bağlantısından ekle.", "The address cannot hold a user name or password. Add the account with the Manage identities link below.");
+        put("task.ui.manual.outOfScope", "Bu adres Burp kapsamında değil; başlatırken kapsama eklemek için sorulur.", "This address is not in Burp's scope; on start you will be asked to add it.");
         put("task.ui.target.outOfScope", "Bu host Burp kapsamında değil; başlatırken ayrıca sorulur.", "This host is not in Burp's scope; you will be asked again on start.");
         put("task.ui.mode", "Kip", "Mode");
         put("task.ui.mode.readonly", "Salt-okunur", "Read-only");
@@ -1003,7 +1009,7 @@ public final class I18n {
         put("f.agent.xacct.scoped", "Diğer kimlik farklı bir içerik aldı: erişim kimliğe göre ayrılıyor.", "The other identity received different content: access is scoped per identity.");
         put("task.step.prepare.desc", "Kimlikler hazırlanır: login profilleri ve Proxy geçmişindeki oturumlar", "Identities are prepared: login profiles and sessions from Proxy history");
         put("task.step.crawl", "Gezinti", "Crawl");
-        put("task.step.crawl.desc", "Uygulama her kimliğin oturumuyla gezilir: yalnız GET, aynı host, riskli bağlantılar atlanır",
+        put("task.step.crawl.desc", "Her kimlikle gezilir: yalnız GET, riskli bağlantılar atlanır",
                 "Walks the app with each identity's session: GET only, same host, risky links skipped");
         put("task.sum.crawl", "{0} kimlik, {1} istek: {2} adres, {3} betik", "{0} identities, {1} requests: {2} addresses, {3} scripts");
         put("task.sum.crawl.risky", "{0} riskli bağlantı atlandı", "{0} risky links skipped");
@@ -1078,6 +1084,7 @@ public final class I18n {
         put("dialog.testenv.title", "Test Ortamı Onayı (agresif test)", "Test Environment Confirmation (aggressive testing)");
         put("dialog.scope.title", "Kapsam Dışı Hedef", "Target Out of Scope");
         put("dialog.scope.outOfScope", "'{0}' Burp hedef kapsamında (Target → Scope) DEĞİL.\n\nBu tarama o host'un tamamına aktif istek gönderir. Yalnızca test etmeye yetkili olduğunuz\nbir hedefse devam edin.\n\nYine de taransın mı?", "'{0}' is NOT in Burp's target scope (Target → Scope).\n\nThis scan sends active requests to that whole host. Continue only if you are authorized\nto test it.\n\nScan it anyway?");
+        put("dialog.scope.manual", "{0} Burp hedef kapsamında (Target → Scope) değil.\n\nBaşlatmak için bu adres kapsama eklenecek ve ona aktif istek gönderilecek.\nYalnızca test etmeye yetkili olduğunuz bir hedefse devam edin.\n\nKapsama eklenip görev başlatılsın mı?", "{0} is not in Burp's target scope (Target → Scope).\n\nTo start, this address will be added to the scope and active requests will be sent to it.\nContinue only if you are authorized to test this target.\n\nAdd it to the scope and start the task?");
         put("dialog.intrusive.test.bruteforce", "Login Brute Force", "Login Brute Force");
         put("dialog.intrusive.test.fileupload", "File Upload", "File Upload");
         put("dialog.intrusive.test.ssrf", "Aktif SSRF (localhost / cloud metadata)", "Active SSRF (localhost / cloud metadata)");
