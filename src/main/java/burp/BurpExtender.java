@@ -1180,6 +1180,8 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             final burp.task.AiReadiness.Probe probe = aiConfigured
                     ? aiReadiness.fresh(burp.task.AiReadiness.fingerprint(s)) : null;
             final java.net.URL[] addToScope = {null};
+            final java.util.List<MultiSessionTester.Account> allow = new java.util.ArrayList<>();
+            final String host = seed.getHttpService().getHost();
             burp.task.TaskOptions options = burp.task.TaskGate.decide(new burp.task.TaskGate.Consents() {
                 @Override public boolean scope() {
                     if (target.manual == null) return confirmSeedScope(seed);
@@ -1194,6 +1196,20 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
                         stderr.println("[!] Kapsam kontrolü yapılamadı, görev başlatılmadı: " + e.getMessage());
                         return false;
                     }
+                }
+
+                @Override public boolean accounts() {
+                    java.util.List<burp.authz.LoginProfile> profiles = s.getLoginProfiles();
+                    java.util.List<MultiSessionTester.Account> foreign = multiSessionTester.accounts(profiles, host, false);
+                    // The target has accounts of its own: those are the ones to test with, nothing to ask.
+                    if (foreign.isEmpty() || !multiSessionTester.accounts(profiles, host, true).isEmpty()) return true;
+                    Boolean use = askOtherSiteAccounts(foreign, host);
+                    if (use == null) {
+                        stdout.println("[*] Görev başlatılmadı (hesap sorusunda vazgeçildi)");
+                        return false;
+                    }
+                    if (use) allow.addAll(foreign);
+                    return true;
                 }
 
                 @Override public boolean intrusive() {
@@ -1214,6 +1230,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
                 callbacks.includeInScope(addToScope[0]);
                 stdout.println("[*] Burp kapsamına eklendi: " + addToScope[0]);
             }
+            for (MultiSessionTester.Account a : allow) multiSessionTester.allow(a, host);
             if (options.aiUnreachable) {
                 stdout.println("[*] AI modeline ulaşılamadı (" + probe.category + "): ajan adımı çalışmayacak");
             }
@@ -1373,6 +1390,20 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
         return r == JOptionPane.YES_OPTION;
     }
 
+    /** Accounts of another site: true = use them on {@code host} too, false = start without them, null = do not start. */
+    private Boolean askOtherSiteAccounts(java.util.List<MultiSessionTester.Account> foreign, String host) {
+        StringBuilder names = new StringBuilder();
+        int shown = 0;
+        for (MultiSessionTester.Account a : foreign) {
+            if (++shown > 10) { names.append("\n• +").append(foreign.size() - 10); break; }
+            names.append(names.length() == 0 ? "" : "\n").append("• ").append(a);
+        }
+        Object[] choices = {I18n.t("accounts.ask.without"), I18n.t("accounts.ask.use", host), I18n.t("accounts.ask.cancel")};
+        int r = JOptionPane.showOptionDialog(mainTabbedPane, I18n.t("accounts.ask", names, host), I18n.t("accounts.ask.title"),
+                JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, choices, choices[0]);
+        return r == 0 ? Boolean.FALSE : r == 1 ? Boolean.TRUE : null;
+    }
+
     /**
      * If any intrusive test is enabled, ask the user to confirm (per scan).
      * Returns true to proceed, false to cancel the scan.
@@ -1415,7 +1446,9 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
             String sessionId = multiSessionTester.addSession(
                 role,
                 "Burp Proxy'den eklenen oturum",
-                extractedTokens
+                extractedTokens,
+                null,
+                java.util.Collections.singletonList(message.getHttpService().getHost())
             );
 
             stdout.println("[✓] Oturum eklendi: " + role + " (" + sessionId + ")");

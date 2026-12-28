@@ -545,6 +545,12 @@ src/main/resources/
 
 ### Unreleased
 
+**Security**
+- **A saved account is used on its own site only.** Before, every login profile and saved session was used for whatever target was being scanned: accounts of one site were signed in, and their session headers sent, during a scan of another. Each account now belongs to the host it signs in to (a session added from a request, to that request's host). Anything else is left out, with a note, and every path that puts a session on a request refuses a foreign host.
+- **Using an account elsewhere needs your yes**, for example when `login.example.com` signs in for `api.example.com`. The full scan asks at the start when the target has no account of its own; in a task the agent can ask with a card (`use_accounts`) that names the accounts, their site and the target. The permission is for that host only and ends when the extension is reloaded. The background hunter never asks and never uses such accounts without it.
+- **Stop now also ends signing in and the session checks.** Before, the remaining logins and one check per identity still went out.
+- The approval card of a built-in check names the accounts that sign in and those that are left out.
+
 - **Task: you can see whether it is working.** A line above the message box says which step it is on, whether the model or a tool is running and for how long, that it waits for your approval, or that it is done, with the time taken and the model's share of it. When it stops at the step limit, or because its searches keep finding nothing, there is a **Go on** button.
 - **Task: fewer wasted steps.** An answer that only announces something ("I am listing the endpoints") no longer ends the turn. A search for a path Burp has never seen now says how to request it, and searches that keep finding nothing end with a summary. Crawl results list the endpoints themselves and name the site's other hosts, such as the one with the sign-in. Images, fonts and styles are left out of the lists.
 - **Task: steps and times are logged** to `~/.appsechunter/logs`: tool, address without the query, outcome and duration, but no search texts, no identities and nothing that was said or received.

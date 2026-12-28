@@ -70,8 +70,11 @@ public class SessionKeeper {
      * {@code host}. Returns true if alive (or successfully refreshed), false if dead and unrecoverable
      * (caller should then PAUSE and notify the user instead of testing on a dead session).
      */
-    public boolean ensureFresh(MultiSessionTester.UserSession s, IHttpRequestResponse sample, String host) {
+    public boolean ensureFresh(MultiSessionTester.UserSession s, IHttpRequestResponse sample, String host,
+                               java.util.function.BooleanSupplier stop) {
+        if (stop.getAsBoolean()) return false;
         if (isAlive(s, sample)) return true;
+        if (stop.getAsBoolean()) return false;
         if (stdout != null) stdout.println("[SessionKeeper] session looks dead: "
                 + (s != null ? s.roleName : "?") + " — attempting re-login");
         LoginProfile p = (store != null && host != null) ? safeLoad(host) : null;
@@ -83,13 +86,15 @@ public class SessionKeeper {
         // A stored login is ONE identity's login. Replaying it for any role that looks logged out put the same
         // account's tokens into every such role: "two users" became one user compared with itself, and the
         // match was reported as broken access control. A login is used only for the identity it was saved for.
-        if (!belongsTo(p, s)) {
+        // Only on the account's own site: with permission for another host, that host's stored login would put its
+        // tokens into a session that is still sent to the account's own site.
+        if (!belongsTo(p, s) || host == null || !s.homeHosts.contains(host.toLowerCase(java.util.Locale.ROOT))) {
             if (stdout != null) stdout.println("[SessionKeeper] the login stored for " + host + " belongs to identity '"
                     + p.roleLabel + "', not '" + s.roleName + "' — not used; manual re-login required.");
             return false;
         }
         Map<String, String> before = s.authTokens == null ? null : new LinkedHashMap<>(s.authTokens);
-        if (relogin(s, p) && isAlive(s, sample)) {
+        if (relogin(s, p) && !stop.getAsBoolean() && isAlive(s, sample)) {
             if (stdout != null) stdout.println("[SessionKeeper] re-login OK: " + s.roleName);
             return true;
         }

@@ -3,8 +3,12 @@ package burp.authz;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * A self-login recipe for one role: how to log in (URL / method / body + credentials), where to
@@ -48,6 +52,23 @@ public class LoginProfile {
     public boolean isValid() {
         boolean hasEntry = (loginUrl != null && !loginUrl.trim().isEmpty()) || isMultiStep();
         return roleName != null && !roleName.trim().isEmpty() && hasEntry;
+    }
+
+    /** The host(s) this login talks to: the site the account belongs to. Empty when no address can be read. */
+    public Set<String> hosts() {
+        List<String> urls = new ArrayList<>();
+        if (isMultiStep()) for (LoginStep s : steps) urls.add(s == null ? null : s.url);
+        else urls.add(loginUrl);
+        Set<String> out = new TreeSet<>();
+        for (String u : urls) {
+            try {
+                String h = new URL(u.trim()).getHost().toLowerCase(Locale.ROOT);
+                if (!h.isEmpty()) out.add(h);
+            } catch (Exception ignore) {
+                // no address: the account then belongs nowhere, and is used nowhere without a yes
+            }
+        }
+        return out;
     }
 
     public JSONObject toJSON() {

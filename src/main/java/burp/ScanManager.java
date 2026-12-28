@@ -994,70 +994,92 @@ public class ScanManager {
     public java.util.List<MultiSessionTester.UserSession> prepareIdentities(IHttpRequestResponse seed,
             MultiSessionTester mtester, burp.authz.AuthMatrixPanel panel, burp.engine.StageListener l) {
         l.onStageStart(burp.engine.DetectionStage.RECON);
-        refreshLoginSessions(mtester, l);
+        refreshLoginSessions(mtester, helpers.analyzeRequest(seed).getUrl().getHost(), l);
+        // Stopped while signing in: working out the roles would send more requests.
+        if (burp.engine.RunControl.stopped(l)) return new java.util.ArrayList<>();
         java.util.List<MultiSessionTester.UserSession> roles = discoverRoles(seed, mtester, panel, l);
         l.onStageComplete(burp.engine.DetectionStage.RECON,
                 burp.engine.StageResult.ok(burp.engine.DetectionStage.RECON, roles.size() + " geçerli rol"));
         return roles;
     }
 
-    /** Run configured auto-login profiles (if any) to add FRESH sessions before access-control tests. */
-    // Login sessions are minted ONCE per campaign. runAutoAuthMatrix + runScenarioAccessHunt +
-    // the agentic pass EACH call refreshLoginSessions, so without this guard 3 profiles logged in
-    // 3× = 9 logins ("aynı kullanıcı 3 kere"). The 3 hunts fire near-simultaneously in parallel threads,
-    // so the guard is under a lock: the first mints, the rest (within TTL) reuse the fresh sessions in the
-    // shared mtester. Fewer logins = less WAF exposure ("min istek maks bulgu").
+    // Login sessions are minted ONCE per campaign: several hunts in parallel each call refreshLoginSessions, and
+    // without this guard 3 profiles logged in 3x = 9 logins. The first one mints under the lock, the rest (within
+    // the TTL) reuse the fresh sessions in the shared mtester. Fewer logins = less WAF exposure.
     private final Object loginMintLock = new Object();
-    private volatile long lastLoginMintNanos = 0L;
-    private volatile int lastLoginMintAdded = -1;        // sessions the last mint produced (-1 = never ran)
-    private volatile int lastLoginMintProfilesSig = 0;   // which profile set that mint was for
+    /** Profile (its settings included) → its last login. Per profile, because each target uses its own accounts. */
+    private final java.util.Map<String, Mint> mints = new java.util.HashMap<>();
     private static final long LOGIN_MINT_TTL_NANOS = 5L * 60 * 1_000_000_000L; // 5 min (gateway SessionKey ~20 min)
 
+    private static final class Mint {
+        final long at = System.nanoTime();
+        final boolean ok;
+        Mint(boolean ok) { this.ok = ok; }
+    }
+
     /** The freshest session minted from a login profile (description marks it "login-profili"), or null. */
-    private MultiSessionTester.UserSession firstLoginProfileSession(MultiSessionTester mtester) {
-        if (mtester == null || mtester.getSessions() == null) return null;
+    private MultiSessionTester.UserSession firstLoginProfileSession(MultiSessionTester mtester, String host) {
+        if (mtester == null) return null;
         MultiSessionTester.UserSession best = null;
-        for (MultiSessionTester.UserSession s : mtester.getSessions()) {
+        for (MultiSessionTester.UserSession s : mtester.sessionsFor(host)) {
             if (s == null || s.description == null || !s.description.contains("login-profili")) continue;
             if (best == null || (s.createdAt != null && best.createdAt != null && s.createdAt.after(best.createdAt))) best = s;
         }
         return best;
     }
 
-    private void refreshLoginSessions(MultiSessionTester mtester, burp.engine.StageListener l) {
+    /**
+     * Sign in with the login profiles that belong to {@code host}, or that the user allowed there. The others are
+     * left alone: neither their login nor their session has any business in this run.
+     */
+    private void refreshLoginSessions(MultiSessionTester mtester, String host, burp.engine.StageListener l) {
         if (mtester == null) return;
         java.util.List<burp.authz.LoginProfile> profiles = settings.getLoginProfiles();
-        if (profiles.isEmpty()) return;
+        java.util.List<MultiSessionTester.Account> foreign = mtester.accounts(profiles, host, false);
+        if (!foreign.isEmpty()) {
+            l.onStageProgress(burp.engine.DetectionStage.RECON, burp.i18n.I18n.t("accounts.skipped", foreign.size(), host));
+        }
+        java.util.List<burp.authz.LoginProfile> mine = new java.util.ArrayList<>();
+        for (burp.authz.LoginProfile p : profiles) if (p.isValid() && mtester.mayUse(p.roleName, p.hosts(), host)) mine.add(p);
+        if (mine.isEmpty()) return;
         synchronized (loginMintLock) {
-            // Skip ONLY when minted recently AND the sessions are actually still present in the shared
-            // mtester — otherwise (mtester cleared / new campaign) a stale timestamp would wrongly skip and
-            // leave the auth matrix / BOLA with no identities.
-            boolean recent = lastLoginMintNanos != 0L
-                    && (System.nanoTime() - lastLoginMintNanos) < LOGIN_MINT_TTL_NANOS;
-            int profilesSig = settings.getLoginProfilesJson().hashCode();
-            if (recent && mtester.hasLoginProfileSessions()) {
-                if (l != null) l.onStageProgress(burp.engine.DetectionStage.RECON,
+            java.util.List<burp.authz.LoginProfile> due = new java.util.ArrayList<>();
+            int failed = 0;
+            for (burp.authz.LoginProfile p : mine) {
+                Mint m = mints.get(mintKey(p));
+                boolean recent = m != null && (System.nanoTime() - m.at) < LOGIN_MINT_TTL_NANOS;
+                // Skipped ONLY when signed in recently AND the session is still there.
+                if (!recent || (m.ok && !mtester.hasSessionOf(p))) due.add(p);
+                else if (!m.ok) failed++;
+            }
+            // A login that just FAILED and has not been changed since is not tried again right away. Each campaign of
+            // a run calls this, so a wrong password / expired OTP was sent again and again, enough to lock an account.
+            if (failed > 0) l.onStageProgress(burp.engine.DetectionStage.RECON,
+                    "⚠ " + failed + " login profili az önce başarısız oldu — hesap kilidi riskine karşı 5 dk içinde yeniden "
+                            + "denenmeyecek. Profili 'Login Profilleri → Test' ile düzeltin (profil değişince hemen denenir).");
+            if (due.isEmpty()) {
+                if (failed < mine.size()) l.onStageProgress(burp.engine.DetectionStage.RECON,
                         "🔑 Login oturumları güncel — yeniden giriş atlandı (kampanyada tekrar login önlendi)");
                 return;
             }
-            // The last attempt FAILED for every profile and the profiles have not changed since: do not try
-            // again right away. Each campaign of a run calls this, so a wrong password / expired OTP was sent
-            // again and again — two more failed logins per profile per click, enough to lock an account.
-            if (recent && lastLoginMintAdded == 0 && profilesSig == lastLoginMintProfilesSig) {
-                if (l != null) l.onStageProgress(burp.engine.DetectionStage.RECON,
-                        "⚠ Login profilleri az önce başarısız oldu — hesap kilidi riskine karşı 5 dk içinde yeniden "
-                                + "denenmeyecek. Profili 'Login Profilleri → Test' ile düzeltin (profil değişince hemen denenir).");
-                return;
-            }
-            lastLoginMintNanos = System.nanoTime(); // mark inside the lock so parallel hunts don't all mint
-            lastLoginMintProfilesSig = profilesSig;
             l.onStageProgress(burp.engine.DetectionStage.RECON,
-                    profiles.size() + " login profili çalıştırılıyor (taze oturum)…");
-            int n = new burp.authz.LoginManager(callbacks, helpers, stdout, stderr)
-                    .withLimiter(globalRateLimiter).loginAll(profiles, mtester, l);
-            lastLoginMintAdded = n;
+                    due.size() + " login profili çalıştırılıyor (taze oturum)…");
+            burp.authz.LoginManager login = new burp.authz.LoginManager(callbacks, helpers, stdout, stderr)
+                    .withLimiter(globalRateLimiter);
+            int n = 0;
+            for (burp.authz.LoginProfile p : due) {
+                if (burp.engine.RunControl.stopped(l)) break;
+                boolean ok = login.loginAll(java.util.Collections.singletonList(p), mtester, l) > 0;
+                if (!ok && burp.engine.RunControl.stopped(l)) break; // cut short: says nothing about the password
+                mints.put(mintKey(p), new Mint(ok));
+                if (ok) n++;
+            }
             l.onStageProgress(burp.engine.DetectionStage.RECON, n + " taze oturum eklendi (login profillerinden)");
         }
+    }
+
+    private static String mintKey(burp.authz.LoginProfile p) {
+        return p.roleName + "|" + p.toJSON().toString().hashCode(); // the hash only: no password kept in a key
     }
 
     /** True when {@code cand} is a fresher identity for a role than {@code cur}: a login-profile (freshly
@@ -1096,9 +1118,9 @@ public class ScanManager {
         //    back "Oturumunuz sonlanmıştır" and the whole matrix is garbage. So prefer the login-profile
         //    (fresh) session, then the later createdAt — mirroring firstLoginProfileSession(), which already
         //    fixed the single-session IDOR path.
-        if (mtester != null && mtester.getSessions() != null) {
+        if (mtester != null) {
             java.util.Map<String, MultiSessionTester.UserSession> bestByRole = new java.util.LinkedHashMap<>();
-            for (MultiSessionTester.UserSession s : mtester.getSessions()) {
+            for (MultiSessionTester.UserSession s : mtester.sessionsFor(host)) {
                 if (s == null || s.roleName == null) continue;
                 String key = s.roleName.toLowerCase(java.util.Locale.ROOT);
                 MultiSessionTester.UserSession cur = bestByRole.get(key);
@@ -1126,7 +1148,9 @@ public class ScanManager {
         for (burp.authz.SessionHarvester.DiscoveredRole dr : found) {
             if (dr.session == null || dr.session.roleName == null) continue;
             if (seenRoleNames.contains(dr.session.roleName.toLowerCase(java.util.Locale.ROOT))) continue; // a manual role wins
+            if (burp.engine.RunControl.stopped(l)) break;
             globalRateLimiter.acquire();
+            if (burp.engine.RunControl.stopped(l)) break;
             burp.authz.SessionHarvester.Validity v = harvester.checkValidity(dr, mtester);
             dr.validity = v;
             int toks = dr.session.authTokens == null ? 0 : dr.session.authTokens.size();
@@ -1254,7 +1278,7 @@ public class ScanManager {
 
         // #7: mint FRESH sessions from configured login profiles so cross-owner BOLA can run even
         // when proxy history has <2 identities. They land in mtester and become attacker roles below.
-        refreshLoginSessions(mtester, l);
+        refreshLoginSessions(mtester, host, l);
 
         burp.authz.SessionHarvester harvester =
                 new burp.authz.SessionHarvester(callbacks, helpers, stdout);
@@ -1265,7 +1289,9 @@ public class ScanManager {
         // (a) history-harvested identities carry OWNED OBJECTS (from their 200 traffic) → can be victims.
         for (burp.authz.SessionHarvester.DiscoveredRole dr : found) {
             if (dr.session == null || dr.session.roleName == null) continue;
+            if (burp.engine.RunControl.stopped(l)) break;
             globalRateLimiter.acquire();
+            if (burp.engine.RunControl.stopped(l)) break;
             if (harvester.validate(dr, mtester) && seenRole.add(dr.session.roleName.toLowerCase(java.util.Locale.ROOT))) {
                 valid.add(dr); sessions.add(dr.session);
             }
@@ -1273,12 +1299,12 @@ public class ScanManager {
         // (b) manual + login-profile-minted sessions (fresh tokens; attacker-capable even without
         //     owned objects — they attack the history identities' objects).
         java.util.List<String> extraAttackers = new java.util.ArrayList<>();
-        if (mtester != null && mtester.getSessions() != null) {
+        if (mtester != null) {
             // One session per role, the FRESHEST (a login-profile session over a manual one, then the
             // latest). Minted sessions accumulate across campaigns, and taking whichever came first in
             // map order could replay a token a later login had already invalidated → silent "no findings".
             java.util.Map<String, MultiSessionTester.UserSession> bestByRole = new java.util.LinkedHashMap<>();
-            for (MultiSessionTester.UserSession s : mtester.getSessions()) {
+            for (MultiSessionTester.UserSession s : mtester.sessionsFor(host)) {
                 if (s == null || s.roleName == null) continue;
                 String key = s.roleName.toLowerCase(java.util.Locale.ROOT);
                 MultiSessionTester.UserSession cur = bestByRole.get(key);
@@ -1345,7 +1371,7 @@ public class ScanManager {
             // Inject the freshest minted login-profile session so we DON'T test on the seed's DEAD
             // session (gateway SessionKey expires ~20 min; the body-carried sessionToken is swapped in).
             // Without this the server answers "oturum sonlandı" to every replay and nothing is found.
-            MultiSessionTester.UserSession attacker = firstLoginProfileSession(mtester);
+            MultiSessionTester.UserSession attacker = firstLoginProfileSession(mtester, host);
             l.onStageProgress(burp.engine.DetectionStage.EXECUTE,
                     "Endpoint parametreleri → tek-oturum IDOR (" + idEndpoints.size() + " aday"
                             + (attacker != null ? ", taze oturum: " + attacker.roleName : "") + ").");
@@ -1370,7 +1396,8 @@ public class ScanManager {
                 IHttpRequestResponse ep = ep0;
                 if (attacker != null) {           // run on a fresh session, not the captured dead one
                     try {
-                        byte[] fresh = mtester.applySession(ep0.getRequest(), attacker);
+                        byte[] fresh = mtester.applySession(ep0.getRequest(), attacker,
+                                ep0.getHttpService().getHost());
                         if (fresh != null) ep = new burp.spec.SyntheticHttpRequestResponse(fresh, ep0.getHttpService());
                     } catch (Exception ignore) {}
                 }

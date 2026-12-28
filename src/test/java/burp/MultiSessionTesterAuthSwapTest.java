@@ -48,6 +48,7 @@ class MultiSessionTesterAuthSwapTest {
         UserSession s = new UserSession();
         s.id = "s1";
         s.roleName = "bob";
+        s.homeHosts = java.util.Collections.singleton("bank.test");
         s.authTokens = new LinkedHashMap<>();
         for (int i = 0; i + 1 < headerThenValue.length; i += 2) s.authTokens.put(headerThenValue[i], headerThenValue[i + 1]);
         return s;
@@ -70,7 +71,7 @@ class MultiSessionTesterAuthSwapTest {
     @Test
     void aGetWithoutBodyKeepsTheBlankLineThatEndsItsHeaders() {
         String out = text(tester(mock(IBurpExtenderCallbacks.class))
-                .applySession(bytes(GET_AS_ALICE), session("Authorization", BOB)));
+                .applySession(bytes(GET_AS_ALICE), session("Authorization", BOB), "bank.test"));
 
         assertTrue(out.endsWith("\r\n\r\n"),
                 "a request with no body must still end its header block with a blank line, got: "
@@ -81,7 +82,7 @@ class MultiSessionTesterAuthSwapTest {
     @Test
     void theReplayCarriesTheOtherIdentityAndNothingOfTheOriginalCaller() {
         String out = text(tester(mock(IBurpExtenderCallbacks.class))
-                .applySession(bytes(GET_AS_ALICE), session("Authorization", BOB)));
+                .applySession(bytes(GET_AS_ALICE), session("Authorization", BOB), "bank.test"));
 
         assertTrue(out.startsWith("GET /api/accounts/5001/transactions HTTP/1.1\r\n"), "request line untouched");
         assertEquals(1, count(out.toLowerCase(java.util.Locale.ROOT), "\r\nauthorization:"), "one Authorization header");
@@ -102,7 +103,7 @@ class MultiSessionTesterAuthSwapTest {
                 + "X-Access-Token: alice-access\r\n"
                 + "\r\n";
         String out = text(tester(mock(IBurpExtenderCallbacks.class))
-                .applySession(bytes(req), session("Cookie", "sid=bob-cookie")));
+                .applySession(bytes(req), session("Cookie", "sid=bob-cookie"), "bank.test"));
 
         assertFalse(out.contains("alice-"), "no credential of the original caller may remain: " + out);
         assertTrue(out.contains("Cookie: sid=bob-cookie\r\n"));
@@ -120,7 +121,7 @@ class MultiSessionTesterAuthSwapTest {
                 + "\r\n"
                 + body;
         String out = text(tester(mock(IBurpExtenderCallbacks.class))
-                .applySession(bytes(req), session("Authorization", BOB)));
+                .applySession(bytes(req), session("Authorization", BOB), "bank.test"));
 
         int sep = out.indexOf("\r\n\r\n");
         assertTrue(sep > 0);
@@ -140,7 +141,7 @@ class MultiSessionTesterAuthSwapTest {
                 + "\r\n"
                 + body;
         String out = text(tester(mock(IBurpExtenderCallbacks.class))
-                .applySession(bytes(req), session("Authorization", BOB)));
+                .applySession(bytes(req), session("Authorization", BOB), "bank.test"));
 
         assertEquals(body, out.substring(out.indexOf("\r\n\r\n") + 4));
     }
@@ -148,7 +149,7 @@ class MultiSessionTesterAuthSwapTest {
     @Test
     void aTokenValueCannotSmuggleInAnotherHeaderOrEndTheHeadersEarly() {
         UserSession evil = session("Authorization", "Bearer x\r\nX-Injected: 1\r\n\r\nGET /admin HTTP/1.1");
-        String out = text(tester(mock(IBurpExtenderCallbacks.class)).applySession(bytes(GET_AS_ALICE), evil));
+        String out = text(tester(mock(IBurpExtenderCallbacks.class)).applySession(bytes(GET_AS_ALICE), evil, "bank.test"));
 
         assertFalse(out.contains("\r\nX-Injected:"), "a CR/LF in a token must not start a new header line");
         assertEquals(1, count(out, "\r\n\r\n"), "a token must not be able to end the header block");
@@ -158,7 +159,7 @@ class MultiSessionTesterAuthSwapTest {
     @Test
     void aTokenNameCannotSmuggleInAnotherHeaderEither() {
         UserSession evil = session("X-Token\r\nX-Injected: 1\r\nX-Other", "v");
-        String out = text(tester(mock(IBurpExtenderCallbacks.class)).applySession(bytes(GET_AS_ALICE), evil));
+        String out = text(tester(mock(IBurpExtenderCallbacks.class)).applySession(bytes(GET_AS_ALICE), evil, "bank.test"));
 
         assertFalse(out.contains("\r\nX-Injected:"), "a CR/LF in a header name must not start a new header line");
         assertEquals(1, count(out, "\r\n\r\n"));
@@ -166,7 +167,7 @@ class MultiSessionTesterAuthSwapTest {
 
     @Test
     void anAnonymousReplayHasNoCredentialsAndIsStillAWellFormedRequest() {
-        String out = text(tester(mock(IBurpExtenderCallbacks.class)).applySession(bytes(GET_AS_ALICE), session()));
+        String out = text(tester(mock(IBurpExtenderCallbacks.class)).applySession(bytes(GET_AS_ALICE), session(), "bank.test"));
 
         assertFalse(out.toLowerCase(java.util.Locale.ROOT).contains("authorization:"), "anonymous means no token at all");
         assertTrue(out.endsWith("\r\n\r\n"));
@@ -181,6 +182,7 @@ class MultiSessionTesterAuthSwapTest {
         IHttpService svc = mock(IHttpService.class);
         when(base.getRequest()).thenReturn(bytes(GET_AS_ALICE));
         when(base.getHttpService()).thenReturn(svc);
+        when(svc.getHost()).thenReturn("bank.test");
 
         tester(cb).replayAs(base, session("Authorization", BOB));
 
@@ -196,7 +198,7 @@ class MultiSessionTesterAuthSwapTest {
     void aRequestThatArrivesWithoutItsBlankLineIsCompletedNotPassedOnBroken() {
         String broken = "GET /api/me HTTP/1.1\r\nHost: bank.test\r\nAuthorization: " + ALICE + "\r\n";
         String out = text(tester(mock(IBurpExtenderCallbacks.class))
-                .applySession(bytes(broken), session("Authorization", BOB)));
+                .applySession(bytes(broken), session("Authorization", BOB), "bank.test"));
 
         assertEquals("GET /api/me HTTP/1.1\r\nAuthorization: " + BOB + "\r\nHost: bank.test\r\n\r\n", out);
     }
@@ -208,7 +210,7 @@ class MultiSessionTesterAuthSwapTest {
         expected.put("Authorization", BOB);
         expected.put("X-Api-Key", "bob-api-key");
         String out = text(tester(mock(IBurpExtenderCallbacks.class))
-                .applySession(bytes(GET_AS_ALICE), session("Authorization", BOB, "X-Api-Key", "bob-api-key")));
+                .applySession(bytes(GET_AS_ALICE), session("Authorization", BOB, "X-Api-Key", "bob-api-key"), "bank.test"));
 
         for (Map.Entry<String, String> e : expected.entrySet()) {
             assertTrue(out.contains(e.getKey() + ": " + e.getValue() + "\r\n"), "missing " + e.getKey());

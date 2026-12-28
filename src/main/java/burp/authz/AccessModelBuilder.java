@@ -82,9 +82,11 @@ public class AccessModelBuilder {
                 List<AccessModel.OwnedObject> objs = model.ownedBy(role);
                 java.util.Iterator<AccessModel.OwnedObject> it = objs.iterator();
                 while (it.hasNext()) {
+                    if (burp.engine.RunControl.stopped(l)) return model;
                     AccessModel.OwnedObject o = it.next();
                     if (!isGet(o.request)) continue; // never re-send mutating requests
                     if (limiter != null) limiter.acquire();
+                    if (burp.engine.RunControl.stopped(l)) return model;
                     Integer sc = resend(o.request);
                     if (sc != null && sc == 200) {
                         validated++;

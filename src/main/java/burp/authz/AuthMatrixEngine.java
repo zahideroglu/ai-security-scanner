@@ -96,6 +96,7 @@ public class AuthMatrixEngine {
             boolean sharedLookedUp = false;
             int unchecked = 0;
             for (UserSession r : ordered) {
+                if (isAborted(listener)) break; // these checks are requests too
                 if (r == null || "anonymous".equals(r.roleName)) continue;
                 // The reference is a request THIS role was seen making. It used to be the first endpoint of the
                 // run, whatever that was: with a login route first, every valid session was called logged out
@@ -106,14 +107,14 @@ public class AuthMatrixEngine {
                     reference = shared;
                 }
                 if (reference == null) { unchecked++; continue; } // nothing can tell: make no claim
-                boolean fresh = sessionKeeper.ensureFresh(r, reference, host);
-                if (!fresh && listener != null) {
+                boolean fresh = sessionKeeper.ensureFresh(r, reference, host, () -> isAborted(listener));
+                if (!fresh && !isAborted(listener) && listener != null) {
                     listener.onStageProgress(DetectionStage.EXECUTE,
                             "⚠️ '" + r.roleName + "' oturumu düşmüş ve otomatik yenilenemedi — bu rolün hücreleri "
                             + "güvenilmez; yeniden giriş yapıp tekrar çalıştırın.");
                 }
             }
-            if (unchecked > 0 && listener != null) {
+            if (unchecked > 0 && !isAborted(listener) && listener != null) {
                 listener.onStageProgress(DetectionStage.EXECUTE,
                         unchecked + " rol için oturum canlılık kontrolü atlandı (o role ait, yan etkisiz bir referans istek yok).");
             }

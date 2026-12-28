@@ -889,6 +889,8 @@ class TaskPanelTest {
             TaskOptions o = burp.task.TaskGate.decide(new burp.task.TaskGate.Consents() {
                 @Override public boolean scope() { consents.add("scope"); return true; }
 
+                @Override public boolean accounts() { return true; }
+
                 @Override public boolean intrusive() { consents.add("intrusive"); return true; }
 
                 @Override public boolean testEnvironment() { consents.add("testEnv"); return true; }

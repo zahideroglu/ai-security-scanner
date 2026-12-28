@@ -52,6 +52,21 @@ public class LoginManager {
         return this;
     }
 
+    /** Asked right before every login request, so that Stop also ends a login chain half way. */
+    private volatile java.util.function.BooleanSupplier stop = () -> false;
+
+    /** Stopped before the request went out. */
+    private static final class Stopped extends Exception {
+        Stopped() { super("stopped", null, false, false); }
+    }
+
+    private IHttpRequestResponse deliver(IHttpService svc, byte[] req) throws Stopped {
+        if (stop.getAsBoolean()) throw new Stopped();
+        if (limiter != null) limiter.acquire();
+        if (stop.getAsBoolean()) throw new Stopped(); // the wait for a free slot can be long
+        return callbacks.makeHttpRequest(svc, req);
+    }
+
     /** Result of a single login attempt — for the "Test Login" UI button. */
     public static class LoginResult {
         public final boolean ok;
@@ -73,12 +88,14 @@ public class LoginManager {
     public int loginAll(List<LoginProfile> profiles, MultiSessionTester mtester, StageListener l) {
         int ok = 0;
         if (profiles == null) return 0;
+        stop = () -> burp.engine.RunControl.stopped(l);
         for (LoginProfile p : profiles) {
+            if (stop.getAsBoolean()) break;
             if (p == null || !p.isValid()) continue;
             try {
                 SessionAuth auth = loginSession(p);
                 if (auth != null && (!auth.headers.isEmpty() || !auth.bodyTokens.isEmpty())) {
-                    mtester.addSession(p.roleName, "login-profili (taze)", auth.headers, auth.bodyTokens);
+                    mtester.addSession(p.roleName, "login-profili (taze)", auth.headers, auth.bodyTokens, p.hosts());
                     ok++;
                     if (l != null) l.onStageProgress(DetectionStage.RECON,
                             "🔑 " + p.roleName + " login başarılı — taze oturum eklendi"
@@ -87,6 +104,8 @@ public class LoginManager {
                     l.onStageProgress(DetectionStage.RECON,
                             "✗ " + p.roleName + " login başarısız (token çıkarılamadı)");
                 }
+            } catch (Stopped e) {
+                break;
             } catch (Exception e) {
                 if (l != null) l.onStageProgress(DetectionStage.RECON,
                         "✗ " + p.roleName + " login hata: " + e.getMessage());
@@ -261,8 +280,7 @@ public class LoginManager {
         headers.add("Connection: close");
 
         byte[] req = helpers.buildHttpMessage(headers, body.getBytes("UTF-8"));
-        if (limiter != null) limiter.acquire();
-        IHttpRequestResponse rr = callbacks.makeHttpRequest(svc, req);
+        IHttpRequestResponse rr = deliver(svc, req);
         byte[] resp = rr.getResponse();
         if (resp == null) return new HttpResult(0, null);
         IResponseInfo ri = helpers.analyzeResponse(resp);
@@ -303,8 +321,7 @@ public class LoginManager {
         headers.add("Connection: close");
 
         byte[] req = helpers.buildHttpMessage(headers, (body == null ? "" : body).getBytes("UTF-8"));
-        if (limiter != null) limiter.acquire();
-        IHttpRequestResponse rr = callbacks.makeHttpRequest(svc, req);
+        IHttpRequestResponse rr = deliver(svc, req);
         byte[] resp = rr.getResponse();
         if (resp == null) return new StepResult(0, null);
         IResponseInfo ri = helpers.analyzeResponse(resp);

@@ -48,7 +48,8 @@ class AuthMatrixEngineFreshnessTest {
 
     private static final class Recording implements StageListener {
         final List<String> messages = Collections.synchronizedList(new ArrayList<String>());
-        @Override public boolean isAborted() { return false; }
+        volatile boolean aborted;
+        @Override public boolean isAborted() { return aborted; }
         @Override public void onStageStart(DetectionStage stage) { }
         @Override public void onStageProgress(DetectionStage stage, String message) { messages.add(message); }
         @Override public void onStageComplete(DetectionStage stage, StageResult result) { }
@@ -64,7 +65,7 @@ class AuthMatrixEngineFreshnessTest {
         IHttpRequestResponse answered = mock(IHttpRequestResponse.class);
         when(answered.getResponse()).thenReturn(OK);
         when(mtester.replayAs(any(IHttpRequestResponse.class), any(UserSession.class))).thenReturn(answered);
-        when(keeper.ensureFresh(any(UserSession.class), any(IHttpRequestResponse.class), any())).thenReturn(true);
+        when(keeper.ensureFresh(any(UserSession.class), any(IHttpRequestResponse.class), any(), any())).thenReturn(true);
     }
 
     private static IResponseInfo info(byte[] raw) {
@@ -116,9 +117,9 @@ class AuthMatrixEngineFreshnessTest {
 
         run(Arrays.asList(login, me), alice, bob);
 
-        verify(keeper).ensureFresh(same(alice), same(aliceOwn), eq("bank.test"));
-        verify(keeper).ensureFresh(same(bob), same(bobOwn), eq("bank.test"));
-        verify(keeper, never()).ensureFresh(any(UserSession.class), same(login), any());
+        verify(keeper).ensureFresh(same(alice), same(aliceOwn), eq("bank.test"), any());
+        verify(keeper).ensureFresh(same(bob), same(bobOwn), eq("bank.test"), any());
+        verify(keeper, never()).ensureFresh(any(UserSession.class), same(login), any(), any());
     }
 
     @Test
@@ -131,8 +132,8 @@ class AuthMatrixEngineFreshnessTest {
         run(Arrays.asList(login, someonesAccount, me), manual);
 
         // /api/me: a read that answered in the history, belongs to no single object and is not a login route.
-        verify(keeper).ensureFresh(same(manual), same(me), eq("bank.test"));
-        verify(keeper, times(1)).ensureFresh(any(UserSession.class), any(IHttpRequestResponse.class), any());
+        verify(keeper).ensureFresh(same(manual), same(me), eq("bank.test"), any());
+        verify(keeper, times(1)).ensureFresh(any(UserSession.class), any(IHttpRequestResponse.class), any(), any());
     }
 
     @Test
@@ -143,8 +144,8 @@ class AuthMatrixEngineFreshnessTest {
 
         run(Arrays.asList(me), alice);
 
-        verify(keeper, never()).ensureFresh(any(UserSession.class), same(transfer), any());
-        verify(keeper).ensureFresh(same(alice), same(me), eq("bank.test"));
+        verify(keeper, never()).ensureFresh(any(UserSession.class), same(transfer), any(), any());
+        verify(keeper).ensureFresh(same(alice), same(me), eq("bank.test"), any());
     }
 
     @Test
@@ -156,7 +157,7 @@ class AuthMatrixEngineFreshnessTest {
 
         AuthMatrix matrix = run(Arrays.asList(login, someonesAccount, adminOnly), manual);
 
-        verify(keeper, never()).ensureFresh(any(UserSession.class), any(IHttpRequestResponse.class), any());
+        verify(keeper, never()).ensureFresh(any(UserSession.class), any(IHttpRequestResponse.class), any(), any());
         for (String m : listener.messages) {
             assertFalse(m.contains("düşmüş"), "a session nobody could check must not be reported as logged out: " + m);
         }
@@ -168,12 +169,35 @@ class AuthMatrixEngineFreshnessTest {
         IHttpRequestResponse me = seen("GET", "/api/me", OK);
         IHttpRequestResponse aliceOwn = seen("GET", "/api/accounts/5001", OK);
         UserSession alice = role("alice", aliceOwn);
-        when(keeper.ensureFresh(same(alice), same(aliceOwn), any())).thenReturn(false);
+        when(keeper.ensureFresh(same(alice), same(aliceOwn), any(), any())).thenReturn(false);
 
         run(Arrays.asList(me), alice);
 
         boolean warned = false;
         for (String m : listener.messages) warned |= m.contains("'alice'") && m.contains("düşmüş");
         assertTrue(warned, "a dead session makes every cell of that role unreliable — the user must be told");
+    }
+
+    /** Seen in a real run: after Stop the remaining roles were still checked, one request with credentials each. */
+    @Test
+    void stopDuringTheChecksLeavesTheOtherRolesUnchecked() throws Exception {
+        IHttpRequestResponse me = seen("GET", "/api/me", OK);
+        when(keeper.ensureFresh(any(UserSession.class), any(IHttpRequestResponse.class), any(), any())).thenAnswer(inv -> {
+            listener.aborted = true;
+            return false;
+        });
+
+        run(Arrays.asList(me), role("alice", null), role("bob", null), role("carol", null));
+
+        verify(keeper, times(1)).ensureFresh(any(UserSession.class), any(IHttpRequestResponse.class), any(), any());
+        verify(mtester, never()).replayAs(any(IHttpRequestResponse.class), any(UserSession.class));
+        for (String m : listener.messages) assertFalse(m.contains("düşmüş"), "stopped is not logged out: " + m);
+    }
+
+    @Test
+    void aStoppedRunChecksNobody() throws Exception {
+        listener.aborted = true;
+        run(Arrays.asList(seen("GET", "/api/me", OK)), role("alice", null));
+        verify(keeper, never()).ensureFresh(any(UserSession.class), any(IHttpRequestResponse.class), any(), any());
     }
 }

@@ -130,8 +130,6 @@ public final class BurpChatEnv implements Conversation.Env {
     /** Own result -> what it was compared with on the same endpoint. Only a result in here can back a finding. */
     private final Map<String, String> compared = Collections.synchronizedMap(new HashMap<String, String>());
     private final Set<String> reported = new HashSet<>();
-    /** "identity@host" the user agreed to: a saved identity's credentials go to another host only after a yes. */
-    private final Set<String> credentialHosts = new HashSet<>();
     private final Map<String, List<MultiSessionTester.UserSession>> rolesByHost = new HashMap<>();
 
     public BurpChatEnv(Services services, String tabId) {
@@ -213,7 +211,7 @@ public final class BurpChatEnv implements Conversation.Env {
         b.append("\nState-changing requests: ").append(c.isTestEnv()
                 ? "allowed, the user confirmed a test environment. Still avoid harm."
                 : "the user is asked for each one. Prefer reads.");
-        b.append("\nSaved identities: ").append(roleNames(x.sessions.getSessions()));
+        b.append("\nSaved accounts usable on the target: ").append(accountsNote(c.target()));
         if (!c.goal().isEmpty()) b.append("\nGoal: ").append(c.goal());
         return b.toString();
     }
@@ -231,7 +229,7 @@ public final class BurpChatEnv implements Conversation.Env {
                 + "the host. Outside the target scope the user is asked to add it. Returns a result id that send, read and scan can start from.",
                 a -> open(a, c)));
         t.add(tool("identities", "{} the saved identities replay_as can use. Sends nothing.",
-                a -> look(I18n.t("chat.t.identities"), p -> identities())));
+                a -> look(I18n.t("chat.t.identities"), p -> identities(c.target()))));
         t.add(tool("send", "{id, change:{location:param|path|header|cookie|jwt|body, target, value}, also?:[up to 2 more changes], description} "
                 + "send message id with a change (path: target is the segment to replace). Or {id, raw:\"full HTTP request\", description}. "
                 + "Returns a result id.", a -> send(a, c)));
@@ -259,6 +257,9 @@ public final class BurpChatEnv implements Conversation.Env {
             }); }));
         t.add(tool("add_scope", "{host} ask the user to add a host to Burp's target scope. Requests to hosts outside it are refused.",
                 a -> addScope(a)));
+        t.add(tool("use_accounts", "{host?} ask the user whether the saved accounts of ANOTHER site may be used on this host too. Without "
+                + "that they are not signed in and not sent. Only when the user wants it or says both share a sign-in.",
+                a -> useAccounts(a, c)));
         return t;
     }
 
@@ -630,16 +631,30 @@ public final class BurpChatEnv implements Conversation.Env {
         return ChatTool.Result.exchange(out, I18n.t("chat.r.read", s.length()), null, it.rr.getRequest(), it.rr.getResponse());
     }
 
-    private ChatTool.Result identities() {
-        List<MultiSessionTester.UserSession> l = x.sessions.getSessions();
+    /** For the model: the accounts it can use here by name, the others only as a number. Their site is not its business. */
+    private String accountsNote(String target) {
+        String host = bare(target);
+        List<MultiSessionTester.Account> all = x.sessions.accounts(x.settings.get().getLoginProfiles(), host, true);
+        int foreign = x.sessions.accounts(x.settings.get().getLoginProfiles(), host, false).size();
+        Set<String> names = new LinkedHashSet<>();
+        for (MultiSessionTester.Account a : all) names.add(a.role);
+        return (names.isEmpty() ? "none" : names.toString()) + (foreign == 0 ? "" : ". " + foreign
+                + " more belong to another site and are not used here");
+    }
+
+    private ChatTool.Result identities(String target) {
+        List<MultiSessionTester.UserSession> l = x.sessions.sessionsFor(bare(target));
         StringBuilder b = new StringBuilder();
         for (MultiSessionTester.UserSession s : l) {
             b.append("- ").append(s.roleName);
             if (s.description != null && !s.description.isEmpty()) b.append(" (").append(safe(s.description)).append(')');
             b.append('\n');
         }
-        return ChatTool.Result.text(l.isEmpty() ? "none saved. scan kind=identities collects them from the login profiles and "
-                + "the Proxy history; otherwise ask the user to add one." : b.toString(), I18n.t("chat.r.identities", l.size()));
+        if (l.isEmpty()) {
+            b.append("no session is ready for the target. Saved accounts usable on it: ").append(accountsNote(target))
+                    .append(". scan kind=identities signs in with those and collects sessions from the Proxy history; otherwise ask the user to add an account.");
+        }
+        return ChatTool.Result.text(b.toString(), I18n.t("chat.r.identities", l.size()));
     }
 
     private ChatTool.Result listFindings(String host) {
@@ -685,7 +700,7 @@ public final class BurpChatEnv implements Conversation.Env {
                 throw new ChatTool.Refused("the change left the request as it was: check location and target");
             }
         }
-        return request(req, base, a.getString("id"), AgentRequestGuard.Tool.SEND_REQUEST, CrossAccountEvidence.Mode.ID_SWAP, null, desc, null, c);
+        return request(req, base, a.getString("id"), AgentRequestGuard.Tool.SEND_REQUEST, CrossAccountEvidence.Mode.ID_SWAP, null, desc, c);
     }
 
     /** The agent's words for a change in the names the request builder uses. */
@@ -704,29 +719,32 @@ public final class BurpChatEnv implements Conversation.Env {
         final Item base = item(a.getString("id"));
         final String who = a.getString("identity").trim();
         byte[] req;
-        String newHost = null;
         if (who.equalsIgnoreCase("anonymous")) {
             req = x.sessions.withoutCredentials(base.rr.getRequest());
         } else {
             MultiSessionTester.UserSession s = null;
-            for (MultiSessionTester.UserSession u : x.sessions.getSessions()) {
+            // Credentials of one site must not reach another because a page or the model said so.
+            String host = base.rr.getHttpService().getHost();
+            List<MultiSessionTester.UserSession> here = x.sessions.sessionsFor(host);
+            for (MultiSessionTester.UserSession u : here) {
                 if (who.equalsIgnoreCase(u.roleName)) { s = u; break; }
             }
-            if (s == null) throw new ChatTool.Refused("no identity called '" + who + "'. Saved: " + roleNames(x.sessions.getSessions()));
-            req = x.sessions.applySession(base.rr.getRequest(), s);
-            // Credentials of one site must not reach another because a page or the model said so.
-            IHttpService own = s.sample == null ? null : s.sample.getHttpService();
-            String host = base.rr.getHttpService().getHost();
-            String key = who.toLowerCase(Locale.ROOT) + "@" + label(base.rr.getHttpService());
-            if ((own == null || !host.equalsIgnoreCase(own.getHost())) && !credentialHosts.contains(key)) newHost = key;
+            if (s == null) {
+                for (MultiSessionTester.UserSession u : x.sessions.getSessions()) {
+                    if (who.equalsIgnoreCase(u.roleName)) throw new ChatTool.Refused("'" + who + "' is an account of another site, so it is not sent to "
+                            + host + ". use_accounts asks the user to allow it there.");
+                }
+                throw new ChatTool.Refused("no identity called '" + who + "'. Usable on " + host + ": " + roleNames(here));
+            }
+            req = x.sessions.applySession(base.rr.getRequest(), s, host);
         }
         return request(req, base, a.getString("id"), AgentRequestGuard.Tool.REPLAY_AS_SESSION, CrossAccountEvidence.Mode.SESSION_SWAP, who,
-                a.optString("description", "replay as " + who), newHost, c);
+                a.optString("description", "replay as " + who), c);
     }
 
     /** The final request, checked. What this returns sends exactly these bytes and nothing else. */
     private ChatTool.Call request(final byte[] req, final Item base, final String baseId, AgentRequestGuard.Tool tool,
-                                  final CrossAccountEvidence.Mode mode, final String role, final String desc, final String newHost, Conversation c) throws ChatTool.Refused {
+                                  final CrossAccountEvidence.Mode mode, final String role, final String desc, Conversation c) throws ChatTool.Refused {
         final IHttpService svc = base.rr.getHttpService();
         // "true": a write is not refused here because the conversation always shows it to the user first unless
         // they confirmed a test environment (ChatPolicy). DELETE and swapped-id PUT/PATCH stay refused.
@@ -738,19 +756,17 @@ public final class BurpChatEnv implements Conversation.Env {
         final boolean foreignWrite = !d.readOnly && !isTarget(svc, c);
         return new ChatTool.Call() {
             @Override public ChatTool.Risk risk() {
-                return newHost != null || foreignWrite ? ChatTool.Risk.SCOPE : d.readOnly ? ChatTool.Risk.READ : ChatTool.Risk.WRITE;
+                return foreignWrite ? ChatTool.Risk.SCOPE : d.readOnly ? ChatTool.Risk.READ : ChatTool.Risk.WRITE;
             }
             @Override public String title() {
                 return d.method + " " + Conversation.shorten(d.target, 160) + (role == null ? "" : " · " + role);
             }
             @Override public String logged() { return d.method + " " + address(svc, d.target); }
-            @Override public String preview() { return (newHost == null ? "" : I18n.t("chat.scan.newhost", role, label(svc)) + "\n\n")
-                    + (foreignWrite ? I18n.t("chat.scan.foreign", label(svc)) + "\n\n" : "")
+            @Override public String preview() { return (foreignWrite ? I18n.t("chat.scan.foreign", label(svc)) + "\n\n" : "")
                     + label(svc) + "\n\n" + safe(text(req)); }
             @Override public ChatTool.Result run(ChatTool.Progress p) throws ChatTool.Refused {
                 checkScope(svc, d.target); // the user may have taken a while to approve
                 checkWaf(svc.getHost());
-                if (newHost != null) credentialHosts.add(newHost); // runs only after the user's yes
                 Sent sent = deliver(svc, req, baseId, mode, role, desc, p);
                 String id = sent.id;
                 byte[] resp = sent.response;
@@ -928,6 +944,34 @@ public final class BurpChatEnv implements Conversation.Env {
             x.callbacks.includeInScope(root);
             return ChatTool.Result.text(root + " is in scope now", I18n.t("chat.r.scope"));
         });
+    }
+
+    /** One question for all of them: which accounts, from where, to where. The yes counts for this host only. */
+    private ChatTool.Call useAccounts(JSONObject a, Conversation c) throws Exception {
+        final String host = bare(a.optString("host", c.target()));
+        if (host.isEmpty()) throw new ChatTool.Refused("which host? Name one or ask the user");
+        final List<MultiSessionTester.Account> foreign = x.sessions.accounts(x.settings.get().getLoginProfiles(), host, false);
+        if (foreign.isEmpty()) throw new ChatTool.Refused("no saved account belongs to another site. Usable on " + host + ": " + accountsNote(host));
+        return call(ChatTool.Risk.SCOPE, I18n.t("chat.t.accounts", host), host, I18n.t("accounts.ask", accountList(foreign), host), p -> {
+            for (MultiSessionTester.Account f : foreign) x.sessions.allow(f, host); // runs only after the user's yes
+            rolesByHost.clear(); // worked out without them
+            return ChatTool.Result.text("the user allowed " + foreign.size() + " accounts on " + host + ". scan identities signs them in.",
+                    I18n.t("chat.r.accounts", foreign.size()));
+        });
+    }
+
+    private static String accountList(List<MultiSessionTester.Account> l) {
+        StringBuilder b = new StringBuilder();
+        for (MultiSessionTester.Account a : l) b.append(b.length() == 0 ? "" : "\n").append("• ").append(safe(a.toString()));
+        return b.toString();
+    }
+
+    /** What the scan card says about accounts: who signs in where, and who is left out. */
+    private String loginNote(String host) {
+        List<MultiSessionTester.Account> own = x.sessions.accounts(x.settings.get().getLoginProfiles(), host, true);
+        List<MultiSessionTester.Account> foreign = x.sessions.accounts(x.settings.get().getLoginProfiles(), host, false);
+        return (own.isEmpty() ? I18n.t("chat.scan.nologin") : I18n.t("chat.scan.login", accountList(own), host))
+                + (foreign.isEmpty() ? "" : "\n" + I18n.t("chat.scan.otheraccounts", accountList(foreign)));
     }
 
     private ChatTool.Call toRepeater(JSONObject a) throws Exception {
@@ -1137,9 +1181,9 @@ public final class BurpChatEnv implements Conversation.Env {
         checkWaf(seed.getHttpService().getHost());
         final boolean writes = c.isTestEnv() && isTarget(seed.getHttpService(), c) && (kind.equals("matrix") || kind.equals("access"));
         String title = I18n.t("chat.t.scan." + kind, host);
+        final String accounts = kind.equals("javascript") ? "" : "\n" + loginNote(seed.getHttpService().getHost());
         return call(writes ? ChatTool.Risk.WRITE : ChatTool.Risk.SCAN, title, kind + " " + label(seed.getHttpService()), title + "\n"
-                + I18n.t(kind.equals("identities") ? "chat.scan.login" : writes ? "chat.scan.writes" : "chat.scan.reads")
-                + (kind.equals("javascript") || kind.equals("identities") || rolesByHost.containsKey(host) ? "" : "\n" + I18n.t("chat.scan.login")), p -> runScan(kind, host, seed, writes, c, p));
+                + (kind.equals("identities") ? "" : I18n.t(writes ? "chat.scan.writes" : "chat.scan.reads")) + accounts, p -> runScan(kind, host, seed, writes, c, p));
     }
 
     /** The request a check of {@code host} starts from: captured traffic, else what the agent itself fetched from there. */
@@ -1179,7 +1223,7 @@ public final class BurpChatEnv implements Conversation.Env {
         String head, after = "";
         if (kind.equals("identities")) {
             List<MultiSessionTester.UserSession> r = roles(host, seed, true, l);
-            head = "usable identities: " + roleNames(r);
+            head = "usable identities: " + roleNames(r) + ". Saved accounts usable here: " + accountsNote(seed.getHttpService().getHost());
         } else if (kind.equals("crawl")) {
             burp.recon.SessionCrawler.Outcome o = x.ops.crawl(seed, roles(host, seed, false, l), l);
             head = o == null ? "nothing was crawled" : o.requests + " requests as " + o.identities + " identities, " + o.found.size() + " addresses answered";
@@ -1221,7 +1265,7 @@ public final class BurpChatEnv implements Conversation.Env {
         if (r == null) {
             r = x.ops.prepareIdentities(seed, l);
             if (r == null) r = Collections.emptyList();
-            rolesByHost.put(host, r);
+            if (!burp.engine.RunControl.stopped(l)) rolesByHost.put(host, r); // cut short: not the whole answer
         }
         return r;
     }

@@ -255,9 +255,11 @@ class AiReadinessTest {
 
     private static final class Recorder implements TaskGate.Consents {
         final List<String> asked = new ArrayList<>();
-        boolean scope = true, intrusive = true, testEnv = true;
+        boolean scope = true, accounts = true, intrusive = true, testEnv = true;
 
         @Override public boolean scope() { asked.add("scope"); return scope; }
+
+        @Override public boolean accounts() { asked.add("accounts"); return accounts; }
 
         @Override public boolean intrusive() { asked.add("intrusive"); return intrusive; }
 
@@ -271,7 +273,7 @@ class AiReadinessTest {
         TaskOptions o = TaskGate.decide(rec, true, true, true, down);
 
         assertNotNull(o, "a dead model does not stop the task");
-        assertEquals(Arrays.asList("scope", "intrusive", "testEnv"), rec.asked, "same questions, same order");
+        assertEquals(Arrays.asList("scope", "accounts", "intrusive", "testEnv"), rec.asked, "same questions, same order");
         assertFalse(o.aiConfigured);
         assertTrue(o.aiUnreachable);
         assertTrue(o.testEnvConsent);
@@ -290,7 +292,7 @@ class AiReadinessTest {
     void readOnlyStaysTheDefaultAndOnlyTheQuestionsThatApplyAreAsked() {
         Recorder rec = new Recorder();
         TaskOptions o = TaskGate.decide(rec, false, false, true, null);
-        assertEquals(Collections.singletonList("scope"), rec.asked);
+        assertEquals(Arrays.asList("scope", "accounts"), rec.asked);
         assertFalse(o.testEnvConsent);
         assertTrue(o.aiConfigured, "no check result: the configured model is planned as before");
         assertFalse(o.aiUnreachable);
@@ -306,12 +308,17 @@ class AiReadinessTest {
         rec = new Recorder();
         rec.intrusive = false;
         assertNull(TaskGate.decide(rec, true, true, true, null));
-        assertEquals(Arrays.asList("scope", "intrusive"), rec.asked);
+        assertEquals(Arrays.asList("scope", "accounts", "intrusive"), rec.asked);
+
+        rec = new Recorder();
+        rec.accounts = false;
+        assertNull(TaskGate.decide(rec, true, true, true, null));
+        assertEquals(Arrays.asList("scope", "accounts"), rec.asked);
 
         rec = new Recorder();
         rec.testEnv = false;
         assertNull(TaskGate.decide(rec, true, false, true, null));
-        assertEquals(Arrays.asList("scope", "testEnv"), rec.asked);
+        assertEquals(Arrays.asList("scope", "accounts", "testEnv"), rec.asked);
     }
 
     @Test
