@@ -20,7 +20,7 @@ import burp.ambient.TargetModel;
  * Advanced Burp Suite Extension for AI-Powered Vulnerability Detection
  *
  * @author Zahid Eroglu
- * @version 2.2
+ * @version 2.3
  * @since 2025
  */
 public class BurpExtender implements IBurpExtender, ITab, IHttpListener, 
@@ -65,7 +65,7 @@ public class BurpExtender implements IBurpExtender, ITab, IHttpListener,
     // Extension info
     private static final String EXTENSION_NAME = "AppSecHunter";
     private static final String AUTHOR = "Zahid Eroglu";
-    public static final String VERSION = "2.2";
+    public static final String VERSION = "2.3";
     
     /**
      * Extension entry point

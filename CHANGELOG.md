@@ -4,6 +4,10 @@
 > The entries below this note describe the original 1.0 line and are kept for history only; several
 > features they mention (for example the "AI Autonomous Testing" menu item) no longer exist.
 
+## v2.3 (2026-12-28) — Saved accounts stay on their own site
+
+Security fix; see [README.md](README.md#-changelog).
+
 ## v2.2 (2026-12-25) — Task conversation, tasks that survive a restart, JavaScript analysis
 
 See [README.md](README.md#-changelog).

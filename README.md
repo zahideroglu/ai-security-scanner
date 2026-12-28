@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.2-blue.svg)
+![Version](https://img.shields.io/badge/version-2.3-blue.svg)
 ![Java](https://img.shields.io/badge/Java-8-orange.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Burp Suite](https://img.shields.io/badge/Burp%20Suite-Compatible-red.svg)
@@ -37,7 +37,12 @@ Burp AT details are from PortSwigger's documentation as of December 2026. AppSec
 
 **AppSecHunter** is a Burp Suite extension that combines a **fast, deterministic OWASP scanning engine** with a full **agentic AI layer** for triage, adjudication, access-control matrix testing, and a built-in security assistant. Works with **cloud** (OpenAI-compatible) or **local** AI models (Ollama / LM Studio / llama.cpp), so your traffic can stay on your machine.
 
-> ### 🆕 New in v2.2 — work with the agent in a conversation
+> ### 🆕 New in v2.3 — saved accounts stay on their own site
+> - **Security fix, update from v2.2 or earlier:** a scan could sign in with the saved accounts of another site and send their sessions to the target. An account is now used on its own site only, unless you allow it for another host.
+> - **Start from an address**: name a site or type it; no Proxy traffic is needed first.
+> - **See what a task is doing**: step, elapsed time, waiting for approval, done. **Stop** also ends signing in.
+>
+> ### New in v2.2 — work with the agent in a conversation
 > - **Task tab**: tell the agent what to test and steer it as it works; it uses Burp's site map, Proxy history, Repeater and the built-in checks, and asks before risky requests.
 > - **Tasks survive a restart**, encrypted, per Burp project.
 > - **JavaScript analysis** and a **signed-in crawl** find endpoints the interface does not show.
@@ -77,7 +82,7 @@ This is a working research tool, not a measured product. What that means concret
 
 **Not verified**
 - **Detection quality has not been measured.** [`docs/benchmark.md`](docs/benchmark.md) defines a scorecard (precision, recall, fabricated-critical count) against OWASP Juice Shop / DVWA; its run history is empty. There are no precision or recall numbers, so treat every finding as a lead to verify.
-- v2.2 was tried in an isolated Burp Suite Community 2023.3.3, against small practice servers only. It has **not** been tried in Burp Suite Professional or against a real application, and storing tasks with the real macOS Keychain has not been tried end to end.
+- Live use is limited. v2.2 was tried in Burp Suite Community 2023.3.3 against small practice servers. v2.3 was tried briefly in Burp Suite Professional against one real web application, read-only and without a signed-in account: JavaScript analysis, crawl, authorization matrix, approval cards and Stop. **Not** tried live: a full scan from start to end, a scan with two signed-in accounts there, and restoring tasks after a Burp restart with the real macOS Keychain.
 
 **Known limitations**
 - *Single-identity IDOR* swaps numeric ids only and reports a candidate only after an AI confirmation. Two objects of the same owner can look like "another owner's data" to it.
@@ -296,7 +301,7 @@ Tune from **Settings → Detection Engine**: `maxRequestsPerMinute`, `maxRequest
 # IMPORTANT: point JAVA_HOME at a real JDK 8 (not the system JRE)
 export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Home
 ./gradlew clean jar
-# Output: build/libs/appsechunter-2.2.jar
+# Output: build/libs/appsechunter-2.3.jar
 ```
 
 ### Load in Burp
@@ -543,7 +548,7 @@ src/main/resources/
 
 ## 📝 Changelog
 
-### Unreleased
+### v2.3 (2026-12-28) — Saved accounts stay on their own site · start from an address
 
 **Security**
 - **A saved account is used on its own site only.** Before, every login profile and saved session was used for whatever target was being scanned: accounts of one site were signed in, and their session headers sent, during a scan of another. Each account now belongs to the host it signs in to (a session added from a request, to that request's host). Anything else is left out, with a note, and every path that puts a session on a request refuses a foreign host.
@@ -551,6 +556,7 @@ src/main/resources/
 - **Stop now also ends signing in and the session checks.** Before, the remaining logins and one check per identity still went out.
 - The approval card of a built-in check names the accounts that sign in and those that are left out.
 
+**Task and full scan**
 - **Task: you can see whether it is working.** A line above the message box says which step it is on, whether the model or a tool is running and for how long, that it waits for your approval, or that it is done, with the time taken and the model's share of it. When it stops at the step limit, or because its searches keep finding nothing, there is a **Go on** button.
 - **Task: fewer wasted steps.** An answer that only announces something ("I am listing the endpoints") no longer ends the turn. A search for a path Burp has never seen now says how to request it, and searches that keep finding nothing end with a summary. Crawl results list the endpoints themselves and name the site's other hosts, such as the one with the sign-in. Images, fonts and styles are left out of the lists.
 - **Task: steps and times are logged** to `~/.appsechunter/logs`: tool, address without the query, outcome and duration, but no search texts, no identities and nothing that was said or received.
