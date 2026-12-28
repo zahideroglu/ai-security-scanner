@@ -40,7 +40,8 @@ class ConversationTest {
             if (refuse != null) throw new Refused(refuse);
             return new Call() {
                 @Override public Risk risk() { return risk; }
-                @Override public String title() { return "GET /x"; }
+                @Override public String title() { return "GET /x as ayse@bank.test"; }
+                @Override public String logged() { return "GET /x"; }
                 @Override public String preview() { return "GET /x HTTP/1.1"; }
                 @Override public Result run(Progress p) { runs.incrementAndGet(); return Result.exchange("status 200", "200", "r1", new byte[]{1}, new byte[]{2}); }
             };
@@ -351,5 +352,141 @@ class ConversationTest {
         for (AiApiClient.Message x : m.prompts.get(5)) n += x.getContent().length();
         assertTrue(n <= 21_000, "was " + n);
         assertTrue(m.lastUser().endsWith("5"));
+    }
+
+    /** A look-up with an argument, that finds nothing unless told otherwise. */
+    private static final class Search implements ChatTool {
+        final boolean finds;
+        final AtomicInteger runs = new AtomicInteger();
+        Search(boolean finds) { this.finds = finds; }
+        @Override public String name() { return "probe"; }
+        @Override public String usage() { return "probe"; }
+        @Override public Call prepare(JSONObject a) {
+            return new Call() {
+                @Override public Risk risk() { return Risk.NONE; }
+                @Override public String title() { return "search " + a.opt("q"); }
+                @Override public String preview() { return ""; }
+                @Override public Result run(Progress p) {
+                    runs.incrementAndGet();
+                    return finds ? Result.text("found " + a.opt("q"), "1") : Result.nothing("nothing matches", "yok");
+                }
+            };
+        }
+    }
+    private static String search(int q) { return "{\"say\":\"\",\"calls\":[{\"tool\":\"probe\",\"args\":{\"q\":" + q + "}}]}"; }
+    private static boolean told(Script m, String part) {
+        for (List<AiApiClient.Message> p : m.prompts) for (AiApiClient.Message x : p) if (x.getContent().contains(part)) return true;
+        return false;
+    }
+
+    @Test void aPromiseIsNotAnAnswer() {
+        Script m = new Script().then("Tespit edilen endpointleri sıralıyorum.", "1. /api/orders");
+        Conversation c = talk(m, new Tool(Risk.NONE));
+        c.submit("endpointleri sırala"); idle(c);
+        assertEquals(2, m.prompts.size());
+        assertEquals("1. /api/orders", last(c).text);
+        for (Entry e : c.entries()) assertFalse(e.text.contains("sıralıyorum"), e.text);
+
+        Script stubborn = new Script().then("Listeliyorum.", "Şimdi listeliyorum.");
+        Conversation s = talk(stubborn, new Tool(Risk.NONE));
+        s.submit("listele"); idle(s);
+        assertEquals(2, stubborn.prompts.size(), "it is asked once, not for ever");
+        assertEquals("Şimdi listeliyorum.", last(s).text);
+    }
+
+    @Test void onlyAnAnnouncementIsReadAsOne() {
+        for (String s : new String[]{"Endpointleri sıralıyorum.", "Şimdi /faq/ adresine bakacağım", "Tamam. Kontrol edeceğim…", "Let me check the login.",
+                "Done with that. I'll open the page now.", "Endpointler:",
+                "Giriş sayfası çekildi. Artık test etmeye devam edebiliriz."}) assertTrue(Conversation.announces(s), s);
+        for (String s : new String[]{"", "bitti", "İki hesap bilgisi bekliyorum.", "Bir açık görmüyorum.", "app.magaza.app adresini açmanı öneriyorum.",
+                "Devam edeyim mi?", "Taramayı başlatacağım, onaylıyor musun?", "Buldum:\n- /api/orders\nDevamına bakacağım", "I found two endpoints.",
+                "Bu uçta yetki kontrolü yok.", "Let me know which account to use.", "I'll wait for your answer.", "Cevabını bekleyeceğim.",
+                "İsterseniz yetki testine geçebiliriz.", "Hangi hesabı kullanayım? Ona göre ilerleyeceğim.", "İki hesap verirsen yetkileri test edeceğim."}) assertFalse(Conversation.announces(s), s);
+    }
+
+    @Test void guessingIsNamedAndThenEndedWithWhatIsKnown() {
+        Script m = new Script();
+        for (int i = 0; i < Conversation.MAX_FRUITLESS; i++) m.then(search(i));
+        m.then("Yalnızca ana sayfa görüldü.");
+        Search look = new Search(false);
+        Conversation c = talk(m, look);
+        c.submit("bak"); idle(c);
+        assertEquals(Conversation.MAX_FRUITLESS, look.runs.get());
+        assertTrue(told(m, "you are guessing"));
+        assertTrue(c.entries().stream().anyMatch(e -> e.kind == Entry.Kind.AGENT && e.text.equals("Yalnızca ana sayfa görüldü.")));
+        assertEquals(Entry.Kind.NOTICE, last(c).kind);
+        assertEquals(Conversation.End.STUCK, c.run().end, "cut off is not done");
+        m.then("tamam"); c.submit("devam et"); idle(c);
+        assertEquals(Conversation.End.DONE, c.run().end);
+
+        Script ok = new Script();
+        for (int i = 0; i < 8; i++) ok.then(search(i));
+        ok.then("bitti");
+        Search good = new Search(true);
+        Conversation g = talk(ok, good);
+        g.submit("bak"); idle(g);
+        assertEquals(8, good.runs.get(), "look-ups that find something are not cut off");
+        assertFalse(told(ok, "you are guessing"));
+        assertTrue(told(ok, "Put all look-ups"), "one at a time is slow, and it is told so");
+    }
+
+    @Test void atTheStepLimitTheUserGetsASummaryNotOnlyANotice() {
+        Script m = new Script();
+        for (int i = 0; i < Conversation.MAX_TURNS; i++) m.then(search(i));
+        m.then("Özet: 40 uç görüldü.");
+        Conversation c = talk(m, new Search(true));
+        c.submit("bak"); idle(c);
+        assertEquals(Conversation.End.LIMIT, c.run().end);
+        assertTrue(c.entries().stream().anyMatch(e -> e.kind == Entry.Kind.AGENT && e.text.equals("Özet: 40 uç görüldü.")));
+    }
+
+    @Test void theRunSaysWhetherItIsUnderWayAndHowItEnded() {
+        Script m = new Script();
+        Conversation c = talk(m, new Tool(Risk.READ));
+        assertNull(c.run());
+        c.submit("a");
+        until(() -> m.prompts.size() == 1 && c.run().thinkingMs >= 0);
+        assertNull(c.run().end);
+        m.then(CALL, "bitti"); idle(c);
+        assertEquals(Conversation.End.DONE, c.run().end);
+        assertEquals(2, c.run().steps);
+        assertEquals(-1, c.run().thinkingMs);
+        assertTrue(c.run().modelMs <= c.run().elapsedMs);
+        m.then(new java.io.IOException("x")); c.submit("b"); idle(c);
+        assertEquals(Conversation.End.FAILED, c.run().end);
+        c.submit("c"); until(() -> c.run().thinkingMs >= 0);
+        c.stop(); idle(c);
+        assertEquals(Conversation.End.STOPPED, c.run().end);
+    }
+
+    @Test void theLogHasStepsAndTimesButNothingThatWasSaid() {
+        List<String> log = new CopyOnWriteArrayList<>();
+        Tool t = new Tool(Risk.READ);
+        Conversation c = new Conversation(new Script().then(CALL, "gizli cevap", CALL, "olmadı", "olmadı"), new Conversation.Env() {
+            @Override public String systemPrompt(Conversation x) { return "SYSTEM"; }
+            @Override public List<ChatTool> tools(Conversation x) { return Collections.singletonList(t); }
+            @Override public AgentControl.ToolPolicy policy(String n) { return AgentControl.ToolPolicy.MODE; }
+            @Override public String skill(String n) { return null; }
+            @Override public void log(String line) { log.add(line); }
+        }, 20_000, 30);
+        c.submit("parolam 1234"); idle(c);
+        t.refuse = "no identity called 'mehmet@bank.test'";
+        c.submit("b"); idle(c);
+        String all = String.join("\n", log);
+        assertTrue(all.contains("probe refused"), all);
+        assertTrue(all.contains("probe ok") && all.contains("GET /x") && all.contains("DONE: 2 steps"), all);
+        for (String s : new String[]{"parolam", "gizli", "deniyorum", "status 200", "ayse", "mehmet"}) assertFalse(all.contains(s), all);
+    }
+
+    @Test void onceShortenedTheBeginningStaysTheSameForAWhile() {
+        Script m = new Script();
+        Conversation c = talk(m, new Tool(Risk.NONE));
+        char[] big = new char[1500];
+        Arrays.fill(big, 'x');
+        int turns = 30, changed = 0;
+        for (int i = 0; i < turns; i++) { m.then("cevap " + i); c.submit(new String(big) + i); idle(c); }
+        for (int i = 2; i < turns; i++) if (!m.prompts.get(i).get(3).getContent().equals(m.prompts.get(i - 1).get(3).getContent())) changed++; // 1 is the task itself
+        assertTrue(changed > 0, "it was never cut, so this shows nothing");
+        assertTrue(changed <= 7, "the beginning changed " + changed + " times");
     }
 }

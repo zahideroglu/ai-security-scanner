@@ -51,12 +51,32 @@ public final class Conversation {
         String skill(String name);
         /** What the surroundings know right now, told to the model with each message of the user. Empty: nothing to say. */
         default String situation(Conversation c) { return ""; }
+        /** One line about a step (tool, outcome, time) for a log file. Never what was said or received. */
+        default void log(String line) { }
         /** A turn is about to start, or everything is done and the task is idle again. On the worker thread. */
         default void busy(boolean on) { }
         /** What the tools have to remember when the task is saved. Not on the worker thread, which may be working. */
         default JSONObject save(Conversation c, Blobs blobs) { return new JSONObject(); }
         /** Take over what {@link #save} returned; before the first turn. */
         default void load(JSONObject saved, Blobs blobs) { }
+    }
+
+    /** How the work on a message ended. */
+    public enum End { DONE, STOPPED, FAILED, LIMIT,
+        /** Look-ups kept finding nothing, so it was ended. */ STUCK }
+
+    /** How far the work on the latest message is, or how it went. */
+    public static final class Run {
+        /** Null while it is under way. */
+        public final End end;
+        /** Answers of the model so far. */
+        public final int steps;
+        public final long elapsedMs, modelMs;
+        /** How long the model has been thinking about the current answer; -1 when it is not asked right now. */
+        public final long thinkingMs;
+        Run(End end, int steps, long elapsedMs, long modelMs, long thinkingMs) {
+            this.end = end; this.steps = steps; this.elapsedMs = elapsedMs; this.modelMs = modelMs; this.thinkingMs = thinkingMs;
+        }
     }
 
     /** A message waiting its turn. */
@@ -79,6 +99,10 @@ public final class Conversation {
     static final int MAX_REPEATS = 3;
     /** Replies in a row that only ask again for what was already answered. */
     static final int MAX_LOOPS = 4;
+    /** Look-ups in a row that found nothing: from the first number on the agent is told, at the second it has to answer. */
+    static final int FRUITLESS_WARN = 3, MAX_FRUITLESS = 6;
+    /** Replies in a row with a single look-up after which it is reminded that they can go together. */
+    static final int SINGLES = 3;
 
     private static final ExecutorService MODEL_POOL = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "chat-model");
@@ -121,6 +145,12 @@ public final class Conversation {
 
     private final List<AiApiClient.Message> transcript = new ArrayList<>();
     private Future<String> pending;             // guarded by "this"
+
+    private long runStart, runEnd, modelMs, askedAt; // times of the latest message's work; 0: none
+    private int steps;
+    private End runEnded;
+    private boolean runFailed, atLimit, stuck;
+    private int forgotten;                      // messages 1..forgotten-1 no longer go to the model
 
     private volatile Runnable onChange = () -> { };
 
@@ -358,6 +388,13 @@ public final class Conversation {
     public synchronized boolean isLastTurnFailed() { return lastTurnFailed; }
     public synchronized long updatedAt() { return updatedAt; }
     public synchronized long createdAt() { return createdAt; }
+    /** The work on the latest message; null when nothing was asked since Burp started. */
+    public synchronized Run run() {
+        if (runStart == 0) return null;
+        long now = System.currentTimeMillis();
+        long thinking = askedAt == 0 ? -1 : now - askedAt;
+        return new Run(runEnded, steps, (runEnded == null ? now : runEnd) - runStart, modelMs + Math.max(0, thinking), thinking);
+    }
     /** Goes up with every change, so a screen can skip drawing what it already shows. */
     public synchronized long version() { return version; }
 
@@ -384,7 +421,15 @@ public final class Conversation {
         Queued q = first;
         env.busy(true);
         while (q != null) {
+            synchronized (this) {
+                runStart = System.currentTimeMillis();
+                modelMs = askedAt = 0;
+                steps = 0;
+                runEnded = null;
+                runFailed = atLimit = stuck = false;
+            }
             try {
+                env.log("▶ message, " + q.text.length() + " characters");
                 handle(q.text);
             } catch (Throwable t) {
                 fail(I18n.t("chat.notice.error", String.valueOf(t.getMessage() == null ? t.getClass().getSimpleName()
@@ -393,6 +438,9 @@ public final class Conversation {
             synchronized (this) {
                 boolean stopped = endTurn;
                 endTurn = false;
+                runEnd = System.currentTimeMillis();
+                runEnded = stopped ? End.STOPPED : runFailed ? End.FAILED : atLimit ? End.LIMIT : stuck ? End.STUCK : End.DONE;
+                env.log("■ " + runEnded + ": " + steps + " steps, " + (runEnd - runStart) + " ms, of which the model " + modelMs + " ms");
                 if (stopped) cancelOpenEntries();
                 q = closed ? null : afterStop != null ? afterStop : queueHeld ? null : queue.pollFirst();
                 afterStop = null;
@@ -454,11 +502,15 @@ public final class Conversation {
         Set<String> refused = new HashSet<>(); // calls refused since anything last ran
         int loops = 0;
         String lastSay = "";
-        boolean lastRefused = false, reminded = false;
+        boolean lastRefused = false, reminded = false, pressed = false;
+        int singles = 0;
+        fruitless = 0;
         for (int turn = 1; !ending(); turn++) {
             boolean goalOn = !goal().isEmpty();
             if (turn > (goalOn ? MAX_GOAL_TURNS : MAX_TURNS)) {
-                notice(Entry.State.NONE, I18n.t("chat.notice.limit", turn - 1));
+                synchronized (this) { atLimit = true; }
+                wrapUp("The limit of steps for one message is reached.");
+                if (!ending()) notice(Entry.State.NONE, I18n.t("chat.notice.limit", turn - 1));
                 return;
             }
             String content = ask();
@@ -489,11 +541,36 @@ public final class Conversation {
                         + "NOT been done. Fix them and call again, or answer and say plainly that it was not done and why.");
                 continue;
             }
+            if (r.calls.isEmpty() && !goalOn && !pressed && announces(r.say)) {
+                pressed = true;
+                tell("user", "That only announces something, and without calls your turn ends here with nothing done. Do it now: make the "
+                        + "calls, or if no tool is needed write the complete answer itself into \"say\" (the list, the result), not that you will. "
+                        + "If you first need something from the user, ask it as a question instead.");
+                continue;
+            }
             if (!r.say.isEmpty() && (r.calls.isEmpty() || !r.say.equals(lastSay))) add(Entry.Kind.AGENT, Entry.State.NONE, "", "", r.say);
             if (!r.calls.isEmpty()) {
                 idleAnswers = 0;
                 lastSay = r.say;
+                int before = known.size();
                 lastRefused = !runCalls(r, repeats, known, refused);
+                pressed = false;
+                singles = r.calls.size() == 1 && known.size() > before ? singles + 1 : 0;
+                if (singles >= SINGLES) {
+                    singles = 0;
+                    tell("user", "Every reply costs the user waiting time. Put all look-ups you can already name into one reply, up to "
+                            + ReplyParser.MAX_CALLS + " calls.");
+                }
+                if (fruitless >= MAX_FRUITLESS && !ending()) {
+                    synchronized (this) { stuck = true; }
+                    wrapUp("Your last " + fruitless + " look-ups found nothing.");
+                    if (!ending()) notice(Entry.State.NONE, I18n.t("chat.notice.fruitless", fruitless));
+                    return;
+                }
+                if (fruitless >= FRUITLESS_WARN) {
+                    tell("user", fruitless + " look-ups in a row found nothing: you are guessing. Do not search for another guess. Request an address "
+                            + "with open, start a scan, use an id you already have, or give your answer.");
+                }
                 continue;
             }
             if (!goalOn) return;
@@ -503,6 +580,45 @@ public final class Conversation {
             }
             if (goalSettled()) return;
         }
+    }
+
+    /** The turn ends here either way; the user gets what is known so far instead of only being told that it stopped. */
+    private void wrapUp(String why) {
+        tell("user", why + " No more calls are run. Reply with \"calls\":[] and write into \"say\", in the user's language: what was "
+                + "checked, what the results showed (name the endpoints), what was not checked, and the one next step you suggest. Only what tool results show.");
+        String content = ask();
+        if (content == null) return;
+        tell("assistant", content);
+        ReplyParser r = ReplyParser.parse(content);
+        if (!r.malformed && !r.say.isEmpty()) add(Entry.Kind.AGENT, Entry.State.NONE, "", "", r.say);
+    }
+
+    private static final String[] PROMISE_TR = {"yorum", "eceğim", "acağım", "ecegim", "acagim", "elim", "alım", "ebiliriz", "abiliriz"};
+    private static final String[] NO_PROMISE_TR = {"miyorum", "mıyorum", "muyorum", "müyorum", "bekliyorum", "öneriyorum", "düşünüyorum",
+            "istiyorum", "bekleyeceğim", "bekleyecegim", "biliyorum", "görüyorum", "tavsiye ediyorum", "teşekkür ediyorum", "rica ediyorum"};
+    /** The user is offered something or asked for it: theirs to answer, not the agent's to go ahead with. */
+    private static final String[] TO_USER = {"let me know", "i will wait", "i'll wait", "if you want", "if you like", "if you'd like",
+            "ister misin", "istersen", "isterseniz", "dilersen", "dilerseniz", "onaylarsan", "uygunsa", "seçersen", "söylersen", "verirsen",
+            "paylaşırsan", "bildirirsen"};
+    private static final String[] PROMISE_EN = {"i will ", "i'll ", "let me ", "now i ", "next i ", "next, i ", "i am going to ", "i'm going to "};
+
+    /** Does this say what will be done ("listeliyorum", "I'll check …") rather than give the result? A wrong yes costs one question. */
+    static boolean announces(String say) {
+        String s = say.trim();
+        if (s.isEmpty() || s.length() > 400 || s.indexOf('\n') >= 0) return false;
+        int end = s.length();
+        while (end > 0 && ".!… ".indexOf(s.charAt(end - 1)) >= 0) end--;
+        s = s.substring(0, end);
+        if (s.endsWith("?") || s.contains("? ")) return false;
+        String all = s.toLowerCase(java.util.Locale.ROOT).replace("\u0307", ""); // "İ" becomes an i and a dot of its own
+        for (String ask : TO_USER) if (all.contains(ask)) return false;
+        if (s.endsWith(":")) return true;
+        int from = Math.max(s.lastIndexOf(". "), Math.max(s.lastIndexOf("! "), s.lastIndexOf("? ")));
+        String last = s.substring(from < 0 ? 0 : from + 2).toLowerCase(java.util.Locale.ROOT);
+        for (String no : NO_PROMISE_TR) if (last.endsWith(no)) return false;
+        for (String yes : PROMISE_TR) if (last.endsWith(yes)) return true;
+        for (String yes : PROMISE_EN) if (last.startsWith(yes)) return true;
+        return false;
     }
 
     /** Ask whether the goal is reached. True when the loop is over (reached, or cannot be). */
@@ -557,12 +673,18 @@ public final class Conversation {
             if (ending()) return null;
             final List<AiApiClient.Message> prompt = prompt();
             Future<String> f = MODEL_POOL.submit(() -> model.reply(prompt));
+            long t0 = System.currentTimeMillis();
             synchronized (this) {
                 pending = f;
+                askedAt = t0;
                 if (endTurn) f.cancel(true);
             }
             try {
                 String s = f.get(modelTimeoutSec, TimeUnit.SECONDS);
+                int sent = 0;
+                for (AiApiClient.Message m : prompt) sent += m.getContent().length();
+                synchronized (this) { steps++; }
+                env.log("model " + (System.currentTimeMillis() - t0) + " ms, sent " + sent + " characters, got " + (s == null ? 0 : s.length()));
                 return s == null ? "" : s;
             } catch (java.util.concurrent.CancellationException e) {
                 return null;
@@ -583,7 +705,11 @@ public final class Conversation {
                 fail(I18n.t("chat.notice.model", shorten(String.valueOf(c == null ? e.getMessage() : c.getMessage()), 300)));
                 return null;
             } finally {
-                synchronized (this) { pending = null; }
+                synchronized (this) {
+                    pending = null;
+                    modelMs += System.currentTimeMillis() - t0;
+                    askedAt = 0;
+                }
             }
         }
     }
@@ -599,8 +725,12 @@ public final class Conversation {
     private synchronized List<AiApiClient.Message> prompt(String system) {
         int budget = contextChars - system.length();
         int total = 0;
-        for (AiApiClient.Message m : transcript) total += m.getContent().length();
+        for (int i = 0; i < transcript.size(); i++) if (i == 0 || i >= forgotten) total += transcript.get(i).getContent().length();
+        // When it has to be cut, cut well below the limit: providers reuse what they computed for an unchanged beginning, and
+        // shortening a little more before every single answer would throw that away each time.
+        if (total > budget) budget = budget * 7 / 10;
         for (int i = 0; i < transcript.size() - 6 && total > budget; i++) {
+            if (i >= 1 && i < forgotten) continue;
             AiApiClient.Message m = transcript.get(i);
             if (!m.getContent().startsWith("TOOL RESULTS") || m.getContent().length() <= 500) continue;
             String cut = m.getContent().substring(0, 400) + "\n… (older result shortened; read it again if needed)";
@@ -608,12 +738,12 @@ public final class Conversation {
             transcript.set(i, new AiApiClient.Message(m.getRole(), cut));
         }
         // Still too long: drop from the start, but keep the first message (the task) and say that some is gone.
-        int drop = 1;
-        while (total > budget && drop < transcript.size() - 4) total -= transcript.get(drop++).getContent().length();
+        forgotten = Math.max(1, forgotten);
+        while (total > budget && forgotten < transcript.size() - 4) total -= transcript.get(forgotten++).getContent().length();
         List<AiApiClient.Message> out = new ArrayList<>();
         out.add(new AiApiClient.Message("system", system));
         for (int i = 0; i < transcript.size(); i++) {
-            if (i >= 1 && i < drop) continue;
+            if (i >= 1 && i < forgotten) continue;
             AiApiClient.Message m = transcript.get(i);
             // Two messages of one role in a row are refused by some providers.
             AiApiClient.Message last = out.get(out.size() - 1);
@@ -636,6 +766,7 @@ public final class Conversation {
     }
 
     private boolean userDecided; // worker thread only
+    private int fruitless;       // worker thread only: look-ups in a row that found nothing
 
     /** False when the tools refused every call. */
     private boolean runCalls(ReplyParser r, Map<String, Integer> repeats, Set<String> known, Set<String> refused) {
@@ -661,6 +792,7 @@ public final class Conversation {
                 out = o.forModel;
                 goOn = o.goOn;
                 anyRan |= o.ran;
+                if (o.fruitless) fruitless++; else if (o.ran) fruitless = 0;
                 if (o.ran) refused.clear(); else refused.add(key);
                 if (o.looked) known.add(key); else if (o.ran) known.clear(); // something was sent: look-ups may differ now
             }
@@ -680,6 +812,7 @@ public final class Conversation {
         final String forModel;
         final boolean goOn;
         final boolean ran, looked;
+        boolean fruitless;
         Outcome(String forModel, boolean goOn) { this(forModel, goOn, false, false); }
         Outcome(String forModel, boolean goOn, boolean ran, boolean looked) {
             this.forModel = forModel; this.goOn = goOn; this.ran = ran; this.looked = looked;
@@ -691,6 +824,7 @@ public final class Conversation {
         try {
             call = tool.prepare(args);
         } catch (ChatTool.Refused e) {
+            env.log(tool.name() + " refused"); // the reason can quote what the model or the user wrote
             add(Entry.Kind.TOOL, Entry.State.REJECTED, tool.name(), tool.name(), e.getMessage());
             return new Outcome("refused: " + e.getMessage(), true);
         } catch (Exception e) {
@@ -718,6 +852,8 @@ public final class Conversation {
         }
 
         final long id = add(Entry.Kind.TOOL, Entry.State.RUNNING, tool.name(), call.title(), "");
+        long t0 = System.currentTimeMillis();
+        String how = "failed";
         try {
             ChatTool.Result res = call.run(new ChatTool.Progress() {
                 @Override public boolean stopped() { return ending(); }
@@ -733,13 +869,18 @@ public final class Conversation {
                 if (res.id != null) goalEvidence.add(res.id);
             }
             for (burp.Finding f : res.findings) addFinding(f);
-            return new Outcome(res.forModel, true, true, risk == ChatTool.Risk.NONE);
+            how = res.fruitless ? "found nothing" : "ok";
+            Outcome o = new Outcome(res.forModel, true, true, risk == ChatTool.Risk.NONE);
+            o.fruitless = res.fruitless;
+            return o;
         } catch (ChatTool.Refused e) {
             update(id, x -> x.with(Entry.State.REJECTED, e.getMessage()));
             return new Outcome("refused: " + e.getMessage(), true);
         } catch (Exception e) {
             update(id, x -> x.with(ending() ? Entry.State.CANCELLED : Entry.State.FAILED, nameOf(e)));
             return new Outcome("error: " + nameOf(e), true);
+        } finally {
+            env.log(tool.name() + " " + how + " " + (System.currentTimeMillis() - t0) + " ms" + (call.logged().isEmpty() ? "" : ": " + call.logged()));
         }
     }
 
@@ -798,7 +939,7 @@ public final class Conversation {
     }
 
     private void fail(String text) {
-        synchronized (this) { lastTurnFailed = true; }
+        synchronized (this) { lastTurnFailed = runFailed = true; }
         notice(Entry.State.FAILED, text);
     }
 

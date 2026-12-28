@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -81,6 +82,8 @@ public final class SessionCrawler {
         public boolean stopped;
         /** Every URL that answered 2xx/401/403 (what the site map gained). */
         public final Set<String> found = new LinkedHashSet<>();
+        /** Other hosts of the same site its pages link to, each with one address; never requested here. */
+        public final Map<String, String> related = new LinkedHashMap<>();
     }
 
     static final class Link {
@@ -148,6 +151,7 @@ public final class SessionCrawler {
                 }
                 if (!isHtml(p)) continue;
                 for (Link k : extractLinks(p.body, it.url)) {
+                    noteRelated(seed, k, out.related);
                     if (!k.script) {
                         offer(seed, k.url, it.depth + 1, visited, variants, riskySeen, out, queue);
                         continue;
@@ -218,6 +222,47 @@ public final class SessionCrawler {
         return i < b.length() && b.charAt(i) == '<';
     }
 
+    // ------------------------------------------------------------------ other hosts of the same site
+
+    private static final int MAX_RELATED = 8;
+    /** Second levels under a country code where strangers register names ("com.tr", "co.uk"). */
+    private static final Set<String> SHARED = new HashSet<>(Arrays.asList("com", "co", "org", "or", "net", "gov", "gob", "edu", "ac",
+            "gen", "web", "bel", "pol", "k12", "av", "dr", "info", "biz", "name", "tv", "ne", "go", "mil"));
+
+    /** Two different hosts of one site: one is below the other, or both are below the same registered name. */
+    public static boolean sameSite(String a, String b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty() || a.equalsIgnoreCase(b)) return false;
+        String x = siteOf(a), y = siteOf(b);
+        return x != null && x.equals(y);
+    }
+
+    /** "example.com" of "app.example.com"; null for an address or a single name. */
+    private static String siteOf(String host) {
+        String[] l = host.toLowerCase(Locale.ROOT).split("\\.");
+        int n = l.length;
+        if (n < 2 || l[n - 1].isEmpty() || Character.isDigit(l[n - 1].charAt(0))) return null;
+        int take = n > 2 && l[n - 1].length() == 2 && SHARED.contains(l[n - 2]) ? 3 : 2;
+        return String.join(".", Arrays.copyOfRange(l, n - take, n));
+    }
+
+    /** The same site's other hosts a page links to, each with one address. */
+    public static Map<String, String> relatedHosts(String html, URL page) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Link k : extractLinks(html, page)) noteRelated(page, k, out);
+        return out;
+    }
+
+    private static void noteRelated(URL page, Link k, Map<String, String> into) {
+        if (k.script || k.url == null || !sameSite(page.getHost(), k.url.getHost()) || isStatic(k.url) || isRisky(k.url)) return;
+        String host = k.url.getHost().toLowerCase(Locale.ROOT);
+        String path = k.url.getPath() == null ? "" : k.url.getPath().toLowerCase(Locale.ROOT);
+        boolean entrance = path.contains("login") || path.contains("signin") || path.contains("giris");
+        // Without the query: it can carry a token. A sign-in page says most about what the host is.
+        if (into.containsKey(host) ? entrance : into.size() < MAX_RELATED) {
+            into.put(host, k.url.getProtocol() + "://" + k.url.getAuthority() + (k.url.getPath() == null ? "/" : k.url.getPath()));
+        }
+    }
+
     // ------------------------------------------------------------------ URL rules
 
     /** Scheme + host + port + path + query, without the fragment. */
@@ -245,8 +290,11 @@ public final class SessionCrawler {
             "eot", "mp4", "mp3", "webm", "avi", "mov", "wav", "ogg", "pdf", "zip", "gz", "tgz", "rar", "7z", "exe",
             "dmg", "apk", "msi", "iso", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "map"));
 
-    static boolean isStatic(URL u) {
-        String path = u.getPath() == null ? "" : u.getPath().toLowerCase(Locale.ROOT);
+    static boolean isStatic(URL u) { return isStaticPath(u.getPath()); }
+
+    /** An image, font, style sheet, video or download by its name; scripts are not. */
+    public static boolean isStaticPath(String p) {
+        String path = p == null ? "" : p.toLowerCase(Locale.ROOT);
         int slash = path.lastIndexOf('/');
         int dot = path.lastIndexOf('.');
         return dot > slash && STATIC_EXT.contains(path.substring(dot + 1));
