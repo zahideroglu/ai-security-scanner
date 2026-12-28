@@ -475,7 +475,7 @@ public final class SessionCrawler {
             String file = url.getFile() == null || url.getFile().isEmpty() ? "/" : url.getFile();
             h.add(0, "GET " + file + " HTTP/1.1");
             byte[] req = helpers.buildHttpMessage(h, new byte[0]);
-            if (as != null && sessions != null) req = sessions.applySession(req, as);
+            if (as != null && sessions != null) req = sessions.applySession(req, as, svc.getHost());
             AgentRequestGuard.Decision d = AgentRequestGuard.check(req, base, AgentRequestGuard.Tool.SEND_REQUEST, false);
             if (!d.allowed || !d.readOnly || !"GET".equalsIgnoreCase(d.method)) return null;
 

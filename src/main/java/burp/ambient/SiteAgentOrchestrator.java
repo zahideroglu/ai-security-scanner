@@ -119,8 +119,7 @@ public final class SiteAgentOrchestrator {
         List<Finding> all = result.findings;
         try {
             IRequestInfo ri = helpers.analyzeRequest(base);
-            boolean haveSessions = sessions != null && sessions.getSessions() != null
-                    && !sessions.getSessions().isEmpty();
+            boolean haveSessions = sessions != null && !sessions.sessionsFor(ri.getUrl().getHost()).isEmpty();
             PlaybookRouter router = new PlaybookRouter(helpers, settings, haveSessions);
 
             List<Playbook> eligible = router.eligible(library, seedIndex);

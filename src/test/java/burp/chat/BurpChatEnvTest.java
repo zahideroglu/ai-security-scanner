@@ -32,7 +32,9 @@ class BurpChatEnvTest {
     private final Settings settings = mock(Settings.class);
     private final ScanManager scans = mock(ScanManager.class);
     private final SharedRateLimiter limiter = mock(SharedRateLimiter.class);
-    private final MultiSessionTester sessions = mock(MultiSessionTester.class);
+    /** The real thing, so that which account may go where is decided by the code that ships. */
+    private final MultiSessionTester sessions = spy(new MultiSessionTester(cb, helpers, null,
+            new java.io.PrintWriter(new java.io.StringWriter()), new java.io.PrintWriter(new java.io.StringWriter())));
     private final AITestingAgent builder = mock(AITestingAgent.class);
     private final AIFalsePositiveFilter verifier = mock(AIFalsePositiveFilter.class);
     private final ScanOps ops = mock(ScanOps.class);
@@ -102,8 +104,10 @@ class BurpChatEnvTest {
         MultiSessionTester.UserSession u = new MultiSessionTester.UserSession();
         u.roleName = "mehmet";
         u.sample = msg(BANK, GET, OK);
-        when(sessions.getSessions()).thenReturn(Collections.singletonList(u));
-        when(sessions.applySession(any(byte[].class), any())).thenAnswer(a -> b(GET.replace("s3cr3tvalue", "0therv4lue")));
+        u.authTokens = Collections.singletonMap("Cookie", "sid=0therv4lue");
+        u.homeHosts = Collections.singleton("bank.test");
+        doReturn(Collections.singletonList(u)).when(sessions).getSessions();
+        doAnswer(a -> b(GET.replace("s3cr3tvalue", "0therv4lue"))).when(sessions).applySession(any(byte[].class), any(), anyString());
 
         BurpChatEnv.Services x = new BurpChatEnv.Services();
         x.callbacks = cb; x.helpers = helpers; x.settings = () -> settings; x.scans = scans; x.ops = ops;
@@ -190,16 +194,71 @@ class BurpChatEnvTest {
         assertTrue(refused("send", raw("h1", "GET /a HTTP/1.1\nHost: bank.test\n\n")).contains("WAF"));
     }
 
+    private static burp.authz.LoginProfile profile(String role, String url) {
+        burp.authz.LoginProfile p = new burp.authz.LoginProfile();
+        p.roleName = role; p.loginUrl = url; p.username = "u-" + role; p.password = "pw-not-real";
+        return p;
+    }
+
     @Test void credentialsGoToAnotherHostOnlyAfterAYes() throws Exception {
+        String replay = "{\"id\":\"h2\",\"identity\":\"mehmet\"}";
         assertEquals(Risk.READ, prepare("replay_as", "{\"id\":\"h1\",\"identity\":\"mehmet\"}").risk());
         when(cb.isInScope(any(URL.class))).thenReturn(true);
-        when(sessions.applySession(any(byte[].class), any())).thenAnswer(a -> a.getArgument(0));
-        ChatTool.Call c = prepare("replay_as", "{\"id\":\"h2\",\"identity\":\"mehmet\"}");
+        doAnswer(a -> a.getArgument(0)).when(sessions).applySession(any(byte[].class), any(), anyString());
+        assertTrue(refused("replay_as", replay).contains("use_accounts"));
+
+        ChatTool.Call c = prepare("use_accounts", "{\"host\":\"other.test\"}");
         assertEquals(Risk.SCOPE, c.risk());
-        assertEquals(AgentControl.Verdict.ASK, ChatPolicy.decide(AgentControl.Mode.AUTONOMOUS, null, c.risk(), true));
+        for (AgentControl.Mode m : AgentControl.Mode.values()) {
+            assertEquals(AgentControl.Verdict.ASK, ChatPolicy.decide(m, null, c.risk(), true), "" + m);
+        }
         assertFalse(ChatPolicy.rememberable(c.risk(), true));
+        assertTrue(c.preview().contains("mehmet") && c.preview().contains("bank.test") && c.preview().contains("other.test"), c.preview());
+        assertFalse(c.preview().contains("0therv4lue"));
+        refused("replay_as", replay); // asking is not a yes
+
         c.run(progress);
-        assertEquals(Risk.READ, prepare("replay_as", "{\"id\":\"h2\",\"identity\":\"mehmet\"}").risk());
+        assertEquals(Risk.READ, prepare("replay_as", replay).risk());
+        when(cb.getProxyHistory()).thenReturn(new IHttpRequestResponse[]{msg(BANK, GET, OK), msg(OTHER, GET, OK),
+                msg(service("third.test"), GET.replace("bank.test", "third.test"), OK)});
+        assertTrue(refused("replay_as", "{\"id\":\"h3\",\"identity\":\"mehmet\"}").contains("use_accounts")); // the yes was for other.test only
+    }
+
+    @Test void theModelLearnsThatForeignAccountsExistButNotWhose() throws Exception {
+        when(settings.getLoginProfiles()).thenReturn(Arrays.asList(profile("user1", "https://login.bank.test/in"),
+                profile("shopper", "https://other.test/in")));
+        talk.setTarget("other.test");
+        String prompt = env.systemPrompt(talk);
+        assertTrue(prompt.contains("[shopper]") && prompt.contains("2 more belong to another site"), prompt);
+        String listed = run("identities", "{}").forModel;
+        for (String s : new String[]{prompt, listed}) {
+            assertFalse(s.contains("user1") || s.contains("mehmet") || s.contains("bank.test") || s.contains("pw-not-real"), s);
+        }
+    }
+
+    @Test void theScanCardSaysWhoSignsInAndWhoDoesNot() throws Exception {
+        when(cb.isInScope(any(URL.class))).thenReturn(true);
+        when(settings.getLoginProfiles()).thenReturn(Arrays.asList(profile("shopper", "https://other.test/in"),
+                profile("user1", "https://login.bank.test/in")));
+        String card = prepare("scan", "{\"kind\":\"matrix\",\"host\":\"other.test\"}").preview();
+        String foreign = card.substring(card.indexOf(burp.i18n.I18n.t("chat.scan.otheraccounts", "").trim()));
+        assertTrue(foreign.contains("user1 (login.bank.test)") && foreign.contains("mehmet (bank.test)"), card);
+        assertFalse(foreign.contains("shopper"), card);
+        assertTrue(card.contains("shopper (other.test)"), card);
+        assertFalse(card.contains("pw-not-real") || card.contains("u-shopper"), card);
+        assertFalse(prepare("scan", "{\"kind\":\"javascript\"}").preview().contains("mehmet"), "it signs nobody in");
+    }
+
+    @Test void withoutForeignAccountsThereIsNothingToAsk() {
+        assertTrue(refused("use_accounts", "{\"host\":\"bank.test\"}").contains("mehmet"));
+    }
+
+    @Test void afterTheYesTheIdentitiesAreWorkedOutAgain() throws Exception {
+        when(cb.isInScope(any(URL.class))).thenReturn(true);
+        run("scan", "{\"kind\":\"identities\",\"host\":\"other.test\"}");
+        run("use_accounts", "{\"host\":\"other.test\"}");
+        run("scan", "{\"kind\":\"matrix\",\"host\":\"other.test\"}");
+        verify(ops, times(2)).prepareIdentities(any(), any());
     }
 
     @Test void wideningTheScopeIsAskedInEveryMode() throws Exception {
@@ -295,7 +354,7 @@ class BurpChatEnvTest {
     }
 
     @Test void replayingAsTheSameAccountIsSaidToProveNothing() throws Exception {
-        when(sessions.applySession(any(byte[].class), any())).thenAnswer(a -> a.getArgument(0));
+        doAnswer(a -> a.getArgument(0)).when(sessions).applySession(any(byte[].class), any(), anyString());
         when(cb.makeHttpRequest(any(IHttpService.class), any(byte[].class))).thenReturn(msg(BANK, GET, OK));
         assertTrue(run("replay_as", "{\"id\":\"h1\",\"identity\":\"mehmet\"}").forModel.contains("DIFFERENT identity"));
     }

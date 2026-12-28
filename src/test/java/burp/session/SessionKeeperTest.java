@@ -72,6 +72,7 @@ class SessionKeeperTest {
     private static UserSession session(String role, String bearer) {
         UserSession s = new UserSession();
         s.roleName = role;
+        s.homeHosts = java.util.Collections.singleton(HOST);
         s.authTokens = new LinkedHashMap<>();
         s.authTokens.put("Authorization", "Bearer " + bearer);
         return s;
@@ -104,7 +105,7 @@ class SessionKeeperTest {
         onlyTheseTokensWork("FRESH-ALICE");
         UserSession bob = session("bob", "BOB-OLD");
 
-        assertFalse(keeper.ensureFresh(bob, sample, HOST), "bob cannot be refreshed with alice's login");
+        assertFalse(keeper.ensureFresh(bob, sample, HOST, () -> false), "bob cannot be refreshed with alice's login");
 
         assertEquals("Bearer BOB-OLD", bob.authTokens.get("Authorization"), "bob must not become alice");
         verify(callbacks, never()).makeHttpRequest(any(IHttpService.class), any(byte[].class));
@@ -117,8 +118,8 @@ class SessionKeeperTest {
         UserSession alice = session("alice", "ALICE-OLD");
         UserSession bob = session("bob", "BOB-OLD");
 
-        keeper.ensureFresh(alice, sample, HOST);
-        keeper.ensureFresh(bob, sample, HOST);
+        keeper.ensureFresh(alice, sample, HOST, () -> false);
+        keeper.ensureFresh(bob, sample, HOST, () -> false);
 
         assertNotEquals(alice.authTokens.get("Authorization"), bob.authTokens.get("Authorization"),
                 "two roles carrying the same token are one user compared with itself");
@@ -130,7 +131,7 @@ class SessionKeeperTest {
         onlyTheseTokensWork("FRESH-ALICE");
         UserSession alice = session("alice", "ALICE-OLD");
 
-        assertTrue(keeper.ensureFresh(alice, sample, HOST));
+        assertTrue(keeper.ensureFresh(alice, sample, HOST, () -> false));
 
         assertEquals("Bearer FRESH-ALICE", alice.authTokens.get("Authorization"));
         verify(callbacks, times(1)).makeHttpRequest(any(IHttpService.class), any(byte[].class));
@@ -142,7 +143,7 @@ class SessionKeeperTest {
         onlyTheseTokensWork("FRESH-ALICE");
         UserSession admin = session("admin", "ADMIN-OLD"); // tr_TR: "ADMIN".toLowerCase() is "admın"
 
-        assertTrue(keeper.ensureFresh(admin, sample, HOST));
+        assertTrue(keeper.ensureFresh(admin, sample, HOST, () -> false));
     }
 
     @Test
@@ -151,7 +152,7 @@ class SessionKeeperTest {
         onlyTheseTokensWork("FRESH-ALICE");
         UserSession bob = session("bob", "BOB-OLD");
 
-        assertFalse(keeper.ensureFresh(bob, sample, HOST));
+        assertFalse(keeper.ensureFresh(bob, sample, HOST, () -> false));
 
         assertEquals("Bearer BOB-OLD", bob.authTokens.get("Authorization"));
         verify(callbacks, never()).makeHttpRequest(any(IHttpService.class), any(byte[].class));
@@ -163,7 +164,7 @@ class SessionKeeperTest {
         onlyTheseTokensWork(); // nothing works: the fresh token is refused as well
         UserSession alice = session("alice", "ALICE-OLD");
 
-        assertFalse(keeper.ensureFresh(alice, sample, HOST));
+        assertFalse(keeper.ensureFresh(alice, sample, HOST, () -> false));
 
         assertEquals("Bearer ALICE-OLD", alice.authTokens.get("Authorization"),
                 "a refresh that failed must not leave half-applied tokens behind");
@@ -174,10 +175,48 @@ class SessionKeeperTest {
         onlyTheseTokensWork("BOB-OLD");
         UserSession bob = session("bob", "BOB-OLD");
 
-        assertTrue(keeper.ensureFresh(bob, sample, HOST));
+        assertTrue(keeper.ensureFresh(bob, sample, HOST, () -> false));
 
         assertEquals("Bearer BOB-OLD", bob.authTokens.get("Authorization"));
         verify(store, never()).load(anyString());
+        verify(callbacks, never()).makeHttpRequest(any(IHttpService.class), any(byte[].class));
+    }
+
+    @Test
+    void theStoredLoginOfAnotherSiteIsNotPutIntoASessionThatIsOnlyVisiting() {
+        when(store.load(HOST)).thenReturn(profileFor("alice"));
+        onlyTheseTokensWork("FRESH-ALICE");
+        UserSession alice = session("alice", "ALICE-OLD");
+        alice.homeHosts = java.util.Collections.singleton("other.test"); // allowed on bank.test by the user
+
+        assertFalse(keeper.ensureFresh(alice, sample, HOST, () -> false));
+
+        assertEquals("Bearer ALICE-OLD", alice.authTokens.get("Authorization"));
+        verify(callbacks, never()).makeHttpRequest(any(IHttpService.class), any(byte[].class));
+    }
+
+    @Test
+    void stopSendsNeitherTheCheckNorTheLogin() {
+        when(store.load(HOST)).thenReturn(profileFor("alice"));
+        onlyTheseTokensWork("FRESH-ALICE");
+
+        assertFalse(keeper.ensureFresh(session("alice", "ALICE-OLD"), sample, HOST, () -> true));
+
+        verify(mtester, never()).replayAs(any(IHttpRequestResponse.class), any(UserSession.class));
+        verify(callbacks, never()).makeHttpRequest(any(IHttpService.class), any(byte[].class));
+    }
+
+    @Test
+    void stopDuringTheCheckMeansNoLogin() {
+        when(store.load(HOST)).thenReturn(profileFor("alice"));
+        java.util.concurrent.atomic.AtomicBoolean stopped = new java.util.concurrent.atomic.AtomicBoolean();
+        when(mtester.replayAs(any(IHttpRequestResponse.class), any(UserSession.class))).thenAnswer(inv -> {
+            stopped.set(true);
+            return answer("HTTP/1.1 401 Unauthorized\r\n\r\n{}");
+        });
+
+        assertFalse(keeper.ensureFresh(session("alice", "ALICE-OLD"), sample, HOST, stopped::get));
+
         verify(callbacks, never()).makeHttpRequest(any(IHttpService.class), any(byte[].class));
     }
 }

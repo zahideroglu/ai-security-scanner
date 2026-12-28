@@ -15,6 +15,7 @@ import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -130,6 +131,7 @@ public class SessionHarvester {
                     UserSession s = new UserSession();
                     s.authTokens = buildTokens(cookie, authorization, extra);
                     s.description = "auto (history)";
+                    s.homeHosts = Collections.singleton(host.toLowerCase(java.util.Locale.ROOT));
                     s.roleName = jwt != null ? jwt.label : null;
                     dr.session = s;
                     dr.detail = jwt != null ? jwt.detail : "cookie/header session";

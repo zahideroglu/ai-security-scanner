@@ -202,6 +202,7 @@ public class AuthMatrixPanel extends JPanel {
                     for (burp.MultiSessionTester.UserSession s : ss) {
                         int tok = s.authTokens == null ? 0 : s.authTokens.size();
                         String when = s.createdAt == null ? "" : fmt.format(s.createdAt);
+                        if (!s.homeHosts.isEmpty()) when += " · " + String.join(", ", s.homeHosts);
                         idModel.addRow(new Object[]{s.roleName, tok, when, s.id});
                     }
                 }

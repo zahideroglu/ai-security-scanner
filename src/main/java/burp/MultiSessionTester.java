@@ -33,19 +33,15 @@ public class MultiSessionTester {
     }
 
     /**
-     * Add a user session for testing
-     */
-    public String addSession(String roleName, String description, Map<String, String> authTokens) {
-        return addSession(roleName, description, authTokens, null);
-    }
-
-    /**
-     * Add a session that also carries the token in the request BODY (not just headers). {@code bodyTokens}
-     * maps a JSON field name → value to set on every replayed JSON body — for APIs (e.g. Gateway) that
-     * carry the session in the body (field {@code sessionToken}) rather than an {@code Authorization} header.
+     * Add a user session for testing.
+     *
+     * @param bodyTokens JSON field name → value to set on every replayed JSON body, for APIs (e.g. Gateway) that
+     *                   carry the session in the body (field {@code sessionToken}) rather than in a header; may be null
+     * @param homeHosts  the site(s) the session belongs to. It is sent nowhere else unless the user allowed it
+     *                   ({@link #allow}); a session without any is sent nowhere until then
      */
     public String addSession(String roleName, String description, Map<String, String> authTokens,
-                             Map<String, String> bodyTokens) {
+                             Map<String, String> bodyTokens, Collection<String> homeHosts) {
         String sessionId = UUID.randomUUID().toString();
 
         UserSession session = new UserSession();
@@ -55,6 +51,7 @@ public class MultiSessionTester {
         session.authTokens = authTokens;
         session.bodyTokens = bodyTokens;
         session.createdAt = new Date();
+        session.homeHosts = hosts(homeHosts);
 
         sessions.put(sessionId, session);
 
@@ -69,7 +66,88 @@ public class MultiSessionTester {
      */
     public String addSessionFromRequest(String roleName, String description, IHttpRequestResponse request) {
         Map<String, String> authTokens = extractAuthTokens(request);
-        return addSession(roleName, description, authTokens);
+        return addSession(roleName, description, authTokens, null,
+                Collections.singletonList(request.getHttpService().getHost()));
+    }
+
+    // ------------------------------------------------------------------ which site a session may be sent to
+
+    /** A session was about to go to a site it does not belong to. Nothing was sent. */
+    public static final class ForeignSession extends IllegalStateException {
+        ForeignSession(String role, String host) { super("'" + role + "' does not belong to " + host); }
+    }
+
+    /** A saved account: its name and the site(s) it signs in to. */
+    public static final class Account {
+        public final String role;
+        public final Set<String> homes;
+
+        Account(String role, Set<String> homes) { this.role = role; this.homes = homes; }
+
+        /** "user1 (login.example.com)", for the user. The host is not for the model: it may be an unrelated site. */
+        @Override public String toString() { return role + " (" + (homes.isEmpty() ? "?" : String.join(", ", homes)) + ")"; }
+    }
+
+    /** What the user allowed: this account on this other host. Lives as long as the extension is loaded. */
+    private final Set<String> allowed = Collections.synchronizedSet(new HashSet<String>());
+
+    private static String host(String h) {
+        String s = h == null ? "" : h.trim().toLowerCase(Locale.ROOT);
+        return s.endsWith(".") ? s.substring(0, s.length() - 1) : s;
+    }
+
+    private static Set<String> hosts(Collection<String> in) {
+        Set<String> out = new TreeSet<>();
+        if (in != null) for (String h : in) if (!host(h).isEmpty()) out.add(host(h));
+        return out;
+    }
+
+    /** The account's site is part of the key: after the login is changed to another site the permission is void. */
+    private static String permission(String role, Collection<String> homes, String host) {
+        return (role == null ? "" : role.trim().toLowerCase(Locale.ROOT)) + "|" + hosts(homes) + "->" + host(host);
+    }
+
+    /** May this account's credentials be sent to {@code host}? Its own site, or one the user allowed. */
+    public boolean mayUse(String role, Collection<String> homes, String host) {
+        String h = host(host);
+        return !h.isEmpty() && (hosts(homes).contains(h) || allowed.contains(permission(role, homes, h)));
+    }
+
+    /** Like {@link #mayUse(String, Collection, String)}; a session that carries no credentials may go anywhere. */
+    public boolean mayUse(UserSession s, String host) {
+        if (s == null) return false;
+        boolean empty = (s.authTokens == null || s.authTokens.isEmpty()) && (s.bodyTokens == null || s.bodyTokens.isEmpty());
+        return empty || mayUse(s.roleName, s.homeHosts, host);
+    }
+
+    /** The user said yes: this account may be used on {@code host} too. Call it only for an explicit answer. */
+    public void allow(Account account, String host) {
+        if (account != null && !host(host).isEmpty()) allowed.add(permission(account.role, account.homes, host));
+    }
+
+    /** The sessions that may be used on {@code host}. */
+    public List<UserSession> sessionsFor(String host) {
+        List<UserSession> out = new ArrayList<>();
+        for (UserSession s : getSessions()) if (mayUse(s, host)) out.add(s);
+        return out;
+    }
+
+    /** The saved accounts (login profiles and sessions) that may be used on {@code host}, or those that may not. */
+    public List<Account> accounts(Collection<burp.authz.LoginProfile> profiles, String host, boolean usable) {
+        Map<String, Account> out = new LinkedHashMap<>();
+        List<Account> all = new ArrayList<>();
+        if (profiles != null) for (burp.authz.LoginProfile p : profiles) all.add(new Account(p.roleName, hosts(p.hosts())));
+        for (UserSession s : getSessions()) all.add(new Account(s.roleName, hosts(s.homeHosts)));
+        for (Account a : all) {
+            if (mayUse(a.role, a.homes, host) == usable) out.putIfAbsent(permission(a.role, a.homes, ""), a);
+        }
+        return new ArrayList<>(out.values());
+    }
+
+    /** Every way to put a session on a request goes through here. */
+    private byte[] issue(byte[] request, UserSession session, String host) {
+        if (session != null && !mayUse(session, host)) throw new ForeignSession(session.roleName, host);
+        return replaceAuthTokens(request, session);
     }
 
     /**
@@ -221,7 +299,7 @@ public class MultiSessionTester {
             for (UserSession session : sessions.values()) {
                 for (String resourceId : detectedIds) {
                     // Replace auth tokens and send request
-                    byte[] modifiedRequest = replaceAuthTokens(baseRequest.getRequest(), session);
+                    byte[] modifiedRequest = issue(baseRequest.getRequest(), session, baseRequest.getHttpService().getHost());
                     IHttpRequestResponse testResponse = callbacks.makeHttpRequest(
                         baseRequest.getHttpService(),
                         modifiedRequest
@@ -303,7 +381,7 @@ public class MultiSessionTester {
 
             // Test each low-privilege session
             for (UserSession session : lowPrivSessions) {
-                byte[] modifiedRequest = replaceAuthTokens(baseRequest.getRequest(), session);
+                byte[] modifiedRequest = issue(baseRequest.getRequest(), session, baseRequest.getHttpService().getHost());
                 IHttpRequestResponse testResponse = callbacks.makeHttpRequest(
                     baseRequest.getHttpService(),
                     modifiedRequest
@@ -367,7 +445,7 @@ public class MultiSessionTester {
                 UserSession user2 = sameLevelSessions.get(1);
 
                 // User2 tries to access User1's request
-                byte[] modifiedRequest = replaceAuthTokens(baseRequest.getRequest(), user2);
+                byte[] modifiedRequest = issue(baseRequest.getRequest(), user2, baseRequest.getHttpService().getHost());
                 IHttpRequestResponse testResponse = callbacks.makeHttpRequest(
                     baseRequest.getHttpService(),
                     modifiedRequest
@@ -578,9 +656,11 @@ public class MultiSessionTester {
      * Replay the given base request under another identity's auth tokens and
      * return the live response. Used by the agentic pentester for BOLA / privilege
      * escalation: same request, different session, compare the result.
+     *
+     * @throws ForeignSession when the session does not belong to the request's host
      */
     public IHttpRequestResponse replayAs(IHttpRequestResponse base, UserSession session) {
-        byte[] modified = replaceAuthTokens(base.getRequest(), session);
+        byte[] modified = issue(base.getRequest(), session, base.getHttpService().getHost());
         return callbacks.makeHttpRequest(base.getHttpService(), modified);
     }
 
@@ -588,11 +668,16 @@ public class MultiSessionTester {
      * Build (do NOT send) a copy of {@code request} with this session's auth tokens applied — header
      * tokens (Cookie/Authorization/…) AND body-carried tokens (e.g. Gateway {@code sessionToken}).
      * Lets another scanner (single-session IDOR) run on a FRESH session instead of the seed's dead one.
+     *
+     * @param host where the request will be sent
+     * @throws ForeignSession when the session does not belong to {@code host}
      */
-    public byte[] applySession(byte[] request, UserSession session) {
+    public byte[] applySession(byte[] request, UserSession session, String host) {
         if (request == null || session == null) return request;
         try {
-            return replaceAuthTokens(request, session);
+            return issue(request, session, host);
+        } catch (ForeignSession e) {
+            throw e;
         } catch (Exception e) {
             return request;
         }
@@ -662,11 +747,11 @@ public class MultiSessionTester {
         return new ArrayList<>(sessions.values());
     }
 
-    /** True if any registered session was minted from a login profile (description marks it "login-profili"). */
-    public boolean hasLoginProfileSessions() {
-        if (sessions == null) return false;
-        for (UserSession s : sessions.values()) {
-            if (s != null && s.description != null && s.description.contains("login-profili")) return true;
+    /** True if a session minted from this login profile is registered (its description says "login-profili"). */
+    public boolean hasSessionOf(burp.authz.LoginProfile p) {
+        for (UserSession s : getSessions()) {
+            if (s.description != null && s.description.contains("login-profili") && s.roleName != null
+                    && s.roleName.equalsIgnoreCase(p.roleName) && s.homeHosts.equals(hosts(p.hosts()))) return true;
         }
         return false;
     }
@@ -697,6 +782,8 @@ public class MultiSessionTester {
         public Map<String, String> authTokens; // Cookie, Authorization, etc.
         public Map<String, String> bodyTokens; // JSON body field → value (body-carried session, e.g. gateway sessionToken)
         public Date createdAt;
+        /** The site(s) this session belongs to; its credentials go nowhere else without the user's permission. */
+        public Set<String> homeHosts = Collections.emptySet();
         /**
          * A request this identity was seen making (null when unknown). It is the reference for "is this
          * session still logged in": a request of the identity's own, not whichever endpoint a run starts with.

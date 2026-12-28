@@ -455,7 +455,7 @@ public class ChainBolaTester {
     private IHttpRequestResponse send(byte[] request, IHttpRequestResponse template, UserSession b) {
         try {
             if (request == null) return null;
-            byte[] applied = mtester.applySession(request, b);
+            byte[] applied = mtester.applySession(request, b, template.getHttpService().getHost());
             if (applied == null) applied = request;
             if (limiter != null) limiter.acquire();
             return callbacks.makeHttpRequest(template.getHttpService(), applied);
