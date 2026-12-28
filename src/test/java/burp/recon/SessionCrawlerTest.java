@@ -209,4 +209,23 @@ class SessionCrawlerTest {
             assertTrue(SessionCrawler.extractLinks(b, base).isEmpty(), "an unterminated giant tag is skipped");
         });
     }
+
+    @Test
+    void anotherHostOfTheSameSiteIsNotedAndNeverRequested() throws Exception {
+        Site site = new Site().page("/", "https://app.shop.test/events", "https://app.shop.test/login?token=abc", "https://stranger.test/", "/a");
+        SessionCrawler.Outcome o = SessionCrawler.crawl(u("https://shop.test/"), Collections.singletonList(u("https://shop.test/")), 1, site, () -> false);
+        assertEquals(Collections.singletonMap("app.shop.test", "https://app.shop.test/login"), o.related, "the sign-in page, without its query");
+        assertEquals(java.util.Arrays.asList("/", "/a"), site.paths());
+    }
+
+    @Test
+    void hostsUnderASharedSuffixAreStrangers() {
+        assertTrue(SessionCrawler.sameSite("app.shop.com.tr", "shop.com.tr"));
+        assertTrue(SessionCrawler.sameSite("app.shop.test", "api.shop.test"));
+        assertFalse(SessionCrawler.sameSite("shop.com.tr", "bank.com.tr"));
+        assertFalse(SessionCrawler.sameSite("shop.co.uk", "bank.co.uk"));
+        assertFalse(SessionCrawler.sameSite("10.0.0.1", "10.0.0.2"));
+        assertFalse(SessionCrawler.sameSite("shop.test", "shop.test"));
+        assertFalse(SessionCrawler.sameSite("localhost", "app.localhost"));
+    }
 }

@@ -150,6 +150,16 @@ public final class BurpChatEnv implements Conversation.Env {
         return AgentControl.ToolPolicy.MODE;
     }
 
+    /** Steps and times only, no text of the conversation: the saved task is encrypted, this log is not. */
+    @Override public void log(String line) {
+        burp.ScanLogger.get().log(tab, forLog(line));
+    }
+
+    /** One line, whatever a page or the model put into a title, and no query values. */
+    static String forLog(String line) {
+        return safe(line).replaceAll("[\\p{Cntrl}\\u2028\\u2029]+", " ").replaceAll("\\?[^\\s'\"]+", "?…");
+    }
+
     @Override public String skill(String name) {
         Playbook p = PlaybookLibrary.load(x.settings.get(), null).byId(name);
         return p == null ? null : p.markdown;
@@ -169,7 +179,7 @@ public final class BurpChatEnv implements Conversation.Env {
                 + "- Reply with exactly ONE JSON object and nothing else: "
                 + "{\"say\":\"what you tell the user\",\"calls\":[{\"tool\":\"name\",\"args\":{}}]}\n"
                 + "- With calls: \"say\" is one short sentence on what you do next and why. Up to ")
-                .append(ReplyParser.MAX_CALLS).append(" calls per reply; put independent ones together.\n"
+                .append(ReplyParser.MAX_CALLS).append(" calls per reply. The user waits for every reply, so put ALL independent calls into one.\n"
                 + "- Without calls (\"calls\":[]) your turn ends: \"say\" is your answer. Do that when the question is answered, "
                 + "when you need a decision from the user, or when you are stuck. Never end with a promise to do something: do it.\n"
                 + "- Write \"say\" in the language of the user's last message (Turkish question, Turkish text). Be concrete and short; name endpoints and result ids.\n"
@@ -177,6 +187,11 @@ public final class BurpChatEnv implements Conversation.Env {
                 + "- If Burp has nothing for the host yet, do not wait for the user: call open with its address, then scan crawl and javascript. "
                 + "Ask the user to browse only for pages that need their sign-in.\n"
                 + "- Burp's traffic grows while you talk. An earlier empty result may be out of date: look again before you repeat it.\n"
+                + "- sitemap and traffic only search what Burp already has. To request an address use open. Name only addresses a tool result lists; "
+                + "never claim that a scan found something its result does not show.\n"
+                + "- Asked to test a site: 1) open it, scan crawl; 2) scan javascript for API endpoints; 3) find the host with sign-in and data. If this one is only "
+                + "a brochure site, say so and go to the application host it links to; 4) scan identities, or ask the user for two test accounts; "
+                + "5) test access to objects and roles between them. Images, fonts and styles are not worth reading.\n"
                 + "- One change at a time, and always compare the result with the original. A 200 alone proves nothing.\n"
                 + "- For access control: find objects that belong to one account and request them as another "
                 + "(replay_as with an identity that did not make the request) or change the id (send), then compare, and get a control such as an id that cannot exist. "
@@ -355,75 +370,98 @@ public final class BurpChatEnv implements Conversation.Env {
 
     // ================================================================== reading what Burp has
 
-    /**
-     * The site map and the Proxy history can each miss what the other has (a host left out of the site map, a page
-     * only the crawl reached). "Nothing" is therefore said only when neither has anything from the host.
-     */
-    private ChatTool.Result eitherSource(boolean sitemapFirst, JSONObject a, Conversation c, ChatTool.Progress p) {
-        ChatTool.Result r = sitemapFirst ? sitemap(a, c, p) : traffic(a, c, p);
-        if (r != null) return r;
-        String host = a.optString("host", c.target());
-        JSONObject whole = new JSONObject().put("host", host);
-        r = sitemapFirst ? traffic(whole, c, p) : sitemap(whole, c, p);
-        if (r == null) return ChatTool.Result.text(nothingFrom(host), I18n.t("chat.r.nothing"));
-        return ChatTool.Result.text((sitemapFirst ? "The site map has nothing from this host, but the Proxy history does:\n"
-                : "The Proxy history has nothing from this host, but the site map does:\n") + r.forModel, r.summary);
+    /** What one of the two sources has for a look-up. */
+    private static final class Listing {
+        final List<String> lines = new ArrayList<>();
+        /** Messages of the host at all, and how many of them were left out as images, fonts and the like. */
+        int seen, statics;
+        final String unit;
+        Listing(String unit) { this.unit = unit; }
     }
 
-    /** Null when the site map has nothing at all from the host. */
-    private ChatTool.Result sitemap(JSONObject a, Conversation c, ChatTool.Progress p) {
+    private final Map<String, String> toldAll = new HashMap<>(); // host -> the whole list as last told (worker thread only)
+
+    /**
+     * The site map and the Proxy history can each miss what the other has: what the crawl reached is only in the
+     * site map. A look-up therefore ends with "nothing" only when neither has it, and then says what would help.
+     */
+    private ChatTool.Result eitherSource(boolean sitemapFirst, JSONObject a, Conversation c, ChatTool.Progress p) {
+        String host = a.optString("host", c.target()), contains = a.optString("contains", "").trim();
+        int offset = Math.max(0, a.optInt("offset", 0));
+        Listing l = sitemapFirst ? sitemap(a, c, p) : traffic(a, c, p);
+        if (!l.lines.isEmpty() || p.stopped()) return page(l, offset, "");
+
+        boolean special = !a.optString("method", "").isEmpty() || a.optInt("status", 0) > 0 || !a.optString("in", "url").equalsIgnoreCase("url");
+        JSONObject same = new JSONObject().put("host", host).put("contains", special ? "" : contains);
+        Listing other = sitemapFirst ? traffic(same, c, p) : sitemap(same, c, p);
+        String from = sitemapFirst ? "The site map has nothing like that, but the Proxy history does:\n"
+                : "The Proxy history has nothing like that, but the site map does:\n";
+        if (!other.lines.isEmpty() && (!special || l.seen == 0)) return page(other, 0, from);
+        if (l.seen == 0 && other.seen == 0) return ChatTool.Result.nothing(nothingFrom(host), I18n.t("chat.r.nothing"));
+        if (contains.isEmpty() && !special) {
+            return ChatTool.Result.nothing("only " + Math.max(l.statics, other.statics) + " static files (images, fonts, styles) from this host",
+                    I18n.t("chat.r.nothing"));
+        }
+
+        StringBuilder b = new StringBuilder("nothing matches").append(contains.isEmpty() ? "" : " \"" + contains + "\"").append(". ");
+        if (contains.startsWith("/")) {
+            b.append("Burp has never seen that path, so it is a guess unless a page or script names it. Looking again will not find it; to check it, "
+                    + "request it: open {\"url\":\"https://").append(host.isEmpty() ? "HOST" : host.replaceFirst("^[a-z]+://", "")).append(contains).append("\"}. ");
+        }
+        // A guess is answered with what there is, but only once: the same list again costs time and tells nothing.
+        JSONObject whole = new JSONObject().put("host", host);
+        Listing all = sitemapFirst ? sitemap(whole, c, p) : traffic(whole, c, p);
+        if (all.lines.isEmpty()) all = sitemapFirst ? traffic(whole, c, p) : sitemap(whole, c, p);
+        String list = page(all, 0, "").forModel, key = host.toLowerCase(Locale.ROOT);
+        if (list.equals(toldAll.put(key, list))) b.append("The full list is the one you already have.");
+        else b.append("Without that filter:\n").append(list);
+        return ChatTool.Result.nothing(b.toString(), I18n.t("chat.r.nomatch"));
+    }
+
+    private Listing sitemap(JSONObject a, Conversation c, ChatTool.Progress p) {
         String host = a.optString("host", c.target());
         String contains = a.optString("contains", "").toLowerCase(Locale.ROOT);
-        int offset = Math.max(0, a.optInt("offset", 0));
+        Listing out = new Listing("chat.r.endpoints");
         IHttpRequestResponse[] all = x.callbacks.getSiteMap(null);
-        Map<String, String> lines = new LinkedHashMap<>();
+        Set<String> listed = new HashSet<>();
         for (IHttpRequestResponse rr : all == null ? new IHttpRequestResponse[0] : all) {
             if (p.stopped()) break;
             if (rr == null || rr.getRequest() == null || !hostMatches(rr.getHttpService(), host)) continue;
             IRequestInfo info = info(rr);
             if (info == null) continue;
+            out.seen++;
             String path = info.getUrl().getPath();
+            if (contains.isEmpty() && burp.recon.SessionCrawler.isStaticPath(path)) { out.statics++; continue; }
             String key = label(rr.getHttpService()) + " " + EndpointKey.of(info.getMethod(), path);
-            if (lines.containsKey(key)) continue;
-            if (!contains.isEmpty() && !key.toLowerCase(Locale.ROOT).contains(contains)) continue;
+            if (listed.contains(key)) continue;
+            if (!contains.isEmpty() && !key.toLowerCase(Locale.ROOT).contains(contains) && !path.toLowerCase(Locale.ROOT).contains(contains)) continue;
             String id = siteMapHandles.get(key);
             if (id == null) {
                 id = "s" + (++siteSeq);
                 siteMapHandles.put(key, id);
                 items.put(id, new Item(rr, null, null, null));
             }
-            lines.put(key, id + " " + info.getMethod() + " " + (host.isEmpty() ? label(rr.getHttpService()) : "")
+            listed.add(key);
+            out.lines.add(id + " " + info.getMethod() + " " + (host.isEmpty() ? label(rr.getHttpService()) : "")
                     + path + paramNames(info) + " -> " + answerOf(rr));
         }
-        if (lines.isEmpty() && !contains.isEmpty()) {
-            ChatTool.Result unfiltered = sitemap(new JSONObject().put("host", host), c, p);
-            return unfiltered == null ? null : unfiltered(contains, unfiltered);
-        }
-        if (lines.isEmpty() && !p.stopped()) return null;
-        return page(new ArrayList<>(lines.values()), offset, "chat.r.endpoints");
+        return out;
     }
 
-    /** A guess that matched nothing is answered with what there is, so the next step need not be a guess too. */
-    private static ChatTool.Result unfiltered(String contains, ChatTool.Result all) {
-        return ChatTool.Result.text("nothing matches \"" + contains + "\". Without that filter:\n" + all.forModel, I18n.t("chat.r.nomatch", all.summary));
-    }
-
-    /** Null when the Proxy history has nothing at all from the host. */
-    private ChatTool.Result traffic(JSONObject a, Conversation c, ChatTool.Progress p) {
+    private Listing traffic(JSONObject a, Conversation c, ChatTool.Progress p) {
         String host = a.optString("host", c.target());
         String contains = a.optString("contains", "").toLowerCase(Locale.ROOT);
         String where = a.optString("in", "url").toLowerCase(Locale.ROOT);
         String method = a.optString("method", "");
         int status = a.optInt("status", 0);
         int offset = Math.max(0, a.optInt("offset", 0));
+        Listing out = new Listing("chat.r.messages");
         IHttpRequestResponse[] all = x.callbacks.getProxyHistory();
         if (all == null) all = new IHttpRequestResponse[0];
-        List<String> lines = new ArrayList<>();
-        int looked = 0;
-        for (int i = all.length - 1; i >= 0 && looked < MAX_HISTORY_LOOK && !p.stopped(); i--) {
+        for (int i = all.length - 1; i >= 0 && out.seen < MAX_HISTORY_LOOK && !p.stopped(); i--) {
             IHttpRequestResponse rr = all[i];
             if (rr == null || rr.getRequest() == null || !hostMatches(rr.getHttpService(), host)) continue;
-            looked++;
+            out.seen++;
             IRequestInfo info = info(rr);
             if (info == null) continue;
             if (!method.isEmpty() && !method.equalsIgnoreCase(info.getMethod())) continue;
@@ -432,18 +470,38 @@ public final class BurpChatEnv implements Conversation.Env {
                 String hay = where.equals("request") ? text(rr.getRequest()) : where.equals("response") ? text(rr.getResponse())
                         : String.valueOf(info.getUrl());
                 if (!hay.toLowerCase(Locale.ROOT).contains(contains)) continue;
+            } else if (burp.recon.SessionCrawler.isStaticPath(info.getUrl().getPath())) {
+                out.statics++;
+                continue;
             }
-            if (lines.size() >= offset + PAGE + 1) break; // enough to know there is more
+            if (out.lines.size() >= offset + PAGE + 1) break; // enough to know there is more
             String id = history + (i + 1);
             items.put(id, new Item(rr, null, null, null));
-            lines.add(id + " " + info.getMethod() + " " + (host.isEmpty() ? label(rr.getHttpService()) : "")
+            out.lines.add(id + " " + info.getMethod() + " " + (host.isEmpty() ? label(rr.getHttpService()) : "")
                     + safe(info.getUrl().getFile()) + " -> " + answerOf(rr));
         }
-        if (looked > 0 && lines.isEmpty() && !contains.isEmpty() && !p.stopped()) {
-            return unfiltered(contains, traffic(new JSONObject().put("host", host), c, p));
+        return out;
+    }
+
+    private static ChatTool.Result page(Listing l, int offset, String before) {
+        if (offset >= l.lines.size()) return ChatTool.Result.nothing(offset == 0 ? "nothing found" : "no more", I18n.t(l.unit, 0));
+        int end = Math.min(l.lines.size(), offset + PAGE);
+        StringBuilder b = new StringBuilder(before);
+        for (String line : l.lines.subList(offset, end)) b.append(Conversation.shorten(line, 300)).append('\n');
+        if (l.statics > 0) b.append("(").append(l.statics).append(" static files left out)\n");
+        if (end < l.lines.size()) b.append("… more: offset ").append(end);
+        return ChatTool.Result.text(b.toString(), I18n.t(l.unit, end - offset));
+    }
+
+    /** The site's other hosts are often where the accounts are; the agent has to be told they exist. */
+    private static String relatedNote(Map<String, String> related) {
+        if (related.isEmpty()) return "";
+        StringBuilder b = new StringBuilder("\nother hosts of this site the pages link to: ");
+        int n = 0;
+        for (Map.Entry<String, String> e : related.entrySet()) {
+            b.append(n++ == 0 ? "" : ", ").append(e.getKey()).append(" (").append(Conversation.shorten(safe(e.getValue()), 120)).append(")");
         }
-        if (looked == 0 && !p.stopped()) return null;
-        return page(lines, offset, "chat.r.messages");
+        return b.append(". If one of them holds the sign-in or the application, that is where accounts and data are: open it next, or tell the user.").toString();
     }
 
     private static final int MAX_HOSTS_TOLD = 10;
@@ -494,18 +552,28 @@ public final class BurpChatEnv implements Conversation.Env {
         return host == null ? "" : host.trim().toLowerCase(Locale.ROOT).replaceFirst("^[a-z]+://", "").replaceFirst("[:/].*$", "");
     }
 
+    /** The latest messages the agent got itself from a host (empty: from any), as "r1 GET https://host/path -> 200". */
+    private List<String> own(String host) {
+        List<String> out = new ArrayList<>();
+        synchronized (items) {
+            for (Map.Entry<String, Item> e : items.entrySet()) {
+                IHttpRequestResponse rr = e.getValue().rr;
+                if (!e.getKey().startsWith("r") || !hostMatches(rr.getHttpService(), host)) continue;
+                IRequestInfo i = info(rr);
+                out.add(e.getKey() + (i == null ? "" : " " + i.getMethod() + " " + label(rr.getHttpService())
+                        + Conversation.shorten(safe(i.getUrl().getPath()), 100)) + " -> " + statusOf(rr.getResponse()));
+            }
+        }
+        return out.subList(Math.max(0, out.size() - 10), out.size());
+    }
+
     /** An empty answer that says what to do about it. */
     private String nothingFrom(String host) {
         String others = others(hosts(), host);
         String wanted = host == null ? "" : host.trim();
-        List<String> own = new ArrayList<>();
-        synchronized (items) {
-            for (Map.Entry<String, Item> e : items.entrySet()) {
-                if (e.getKey().startsWith("r") && hostMatches(e.getValue().rr.getHttpService(), wanted)) own.add(e.getKey());
-            }
-        }
+        List<String> own = own(wanted);
         if (!own.isEmpty()) { // "open it" would only fetch the same page again
-            return "nothing captured from this host besides your own results: " + String.join(", ", own.subList(Math.max(0, own.size() - 10), own.size()))
+            return "nothing captured from this host besides your own results: " + String.join(", ", own)
                     + ". Read those and follow the addresses in them; do not open the same page again. When they lead nowhere, tell the user what is missing.";
         }
         return "nothing captured from " + (wanted.isEmpty() ? "any host" : wanted) + " yet. "
@@ -519,27 +587,23 @@ public final class BurpChatEnv implements Conversation.Env {
         String target = c.target().trim();
         Map<String, Seen> hosts = hosts();
         String others = others(hosts, target);
+        List<String> own = own("");
         StringBuilder b = new StringBuilder("[Counted by Burp just now; replaces older results. ");
         if (target.isEmpty()) {
             b.append("No target is chosen");
-            if (hosts.isEmpty()) b.append(" and Proxy history is empty: call open with the address the user named");
+            if (hosts.isEmpty() && own.isEmpty()) b.append(" and Proxy history is empty: call open with the address the user named");
         } else {
             int n = 0;
             for (Seen h : hosts.values()) if (hostMatches(h.service, target)) n += h.messages;
             b.append("Target ").append(target).append(": ").append(n).append(" messages in Proxy history");
-            if (n == 0) b.append("; if the site map has none either, call open to fetch it");
+            if (n == 0 && own(target).isEmpty()) b.append("; if the site map has none either, call open to fetch it");
+        }
+        if (!own.isEmpty()) {
+            b.append(". Fetched by you in this task, so do not fetch them again: ").append(String.join(", ", own))
+                    .append(". Those and the earlier scan results are what you know; go on from there");
         }
         if (!others.isEmpty()) b.append(". Other hosts (messages): ").append(others);
         return b.append(".]").toString();
-    }
-
-    private static ChatTool.Result page(List<String> lines, int offset, String key) {
-        if (offset >= lines.size()) return ChatTool.Result.text(offset == 0 ? "nothing found" : "no more", I18n.t(key, 0));
-        int end = Math.min(lines.size(), offset + PAGE);
-        StringBuilder b = new StringBuilder();
-        for (String l : lines.subList(offset, end)) b.append(Conversation.shorten(l, 300)).append('\n');
-        if (end < lines.size()) b.append("… more: offset ").append(end);
-        return ChatTool.Result.text(b.toString(), I18n.t(key, end - offset));
     }
 
     private ChatTool.Result read(JSONObject a) throws ChatTool.Refused {
@@ -679,6 +743,7 @@ public final class BurpChatEnv implements Conversation.Env {
             @Override public String title() {
                 return d.method + " " + Conversation.shorten(d.target, 160) + (role == null ? "" : " · " + role);
             }
+            @Override public String logged() { return d.method + " " + address(svc, d.target); }
             @Override public String preview() { return (newHost == null ? "" : I18n.t("chat.scan.newhost", role, label(svc)) + "\n\n")
                     + (foreignWrite ? I18n.t("chat.scan.foreign", label(svc)) + "\n\n" : "")
                     + label(svc) + "\n\n" + safe(text(req)); }
@@ -765,7 +830,7 @@ public final class BurpChatEnv implements Conversation.Env {
         checkWaf(t.host);
         final boolean widen = !inScope(svc, d.target);
         final String desc = a.optString("description", "open");
-        return call(widen ? ChatTool.Risk.SCOPE : ChatTool.Risk.READ, "GET " + Conversation.shorten(safe(t.origin() + t.file), 160),
+        return call(widen ? ChatTool.Risk.SCOPE : ChatTool.Risk.READ, "GET " + Conversation.shorten(safe(t.origin() + t.file), 160), "GET " + address(svc, d.target),
                 (widen ? I18n.t("chat.open.scope", root) + "\n\n" : "") + label(svc) + "\n\n" + safe(text(req)), p -> {
             if (widen) x.callbacks.includeInScope(root); // runs only after the user's yes
             checkScope(svc, d.target); // excluded by a rule of the user's, or changed meanwhile: then not sent
@@ -778,8 +843,8 @@ public final class BurpChatEnv implements Conversation.Env {
             }
             String b = safe(body(sent.response));
             return ChatTool.Result.exchange("id " + sent.id + ": HTTP " + statusOf(sent.response) + ", " + b.length() + " chars, " + sent.ms + " ms"
-                    + redirect(sent.response) + "\n" + Conversation.shorten(b, BODY_PREVIEW)
-                    + (b.length() > BODY_PREVIEW ? "\n(read " + sent.id + " for the rest)" : "")
+                    + redirect(sent.response) + relatedNote(burp.recon.SessionCrawler.relatedHosts(body(sent.response), url))
+                    + "\n" + Conversation.shorten(b, BODY_PREVIEW) + (b.length() > BODY_PREVIEW ? "\n(read " + sent.id + " for the rest)" : "")
                     + "\nscan crawl and javascript can start from this host now.",
                     "HTTP " + statusOf(sent.response) + " · " + b.length() + " · " + sent.ms + " ms", sent.id, req, sent.response);
         });
@@ -859,7 +924,7 @@ public final class BurpChatEnv implements Conversation.Env {
         final URL u = new URL(h.contains("://") ? h : "https://" + h);
         if (u.getHost() == null || u.getHost().isEmpty() || u.getUserInfo() != null) throw new ChatTool.Refused("not a host: " + h);
         final URL root = new URL(u.getProtocol(), u.getHost(), u.getPort(), "/");
-        return call(ChatTool.Risk.SCOPE, I18n.t("chat.t.scope", root), root.toString(), p -> {
+        return call(ChatTool.Risk.SCOPE, I18n.t("chat.t.scope", root), root.toString(), root.toString(), p -> {
             x.callbacks.includeInScope(root);
             return ChatTool.Result.text(root + " is in scope now", I18n.t("chat.r.scope"));
         });
@@ -1072,9 +1137,9 @@ public final class BurpChatEnv implements Conversation.Env {
         checkWaf(seed.getHttpService().getHost());
         final boolean writes = c.isTestEnv() && isTarget(seed.getHttpService(), c) && (kind.equals("matrix") || kind.equals("access"));
         String title = I18n.t("chat.t.scan." + kind, host);
-        return call(writes ? ChatTool.Risk.WRITE : ChatTool.Risk.SCAN, title, title + "\n"
+        return call(writes ? ChatTool.Risk.WRITE : ChatTool.Risk.SCAN, title, kind + " " + label(seed.getHttpService()), title + "\n"
                 + I18n.t(kind.equals("identities") ? "chat.scan.login" : writes ? "chat.scan.writes" : "chat.scan.reads")
-                + (kind.equals("javascript") || kind.equals("identities") || rolesByHost.containsKey(host) ? "" : "\n" + I18n.t("chat.scan.login")), p -> runScan(kind, host, seed, writes, p));
+                + (kind.equals("javascript") || kind.equals("identities") || rolesByHost.containsKey(host) ? "" : "\n" + I18n.t("chat.scan.login")), p -> runScan(kind, host, seed, writes, c, p));
     }
 
     /** The request a check of {@code host} starts from: captured traffic, else what the agent itself fetched from there. */
@@ -1107,20 +1172,22 @@ public final class BurpChatEnv implements Conversation.Env {
         return otherwise;
     }
 
-    private ChatTool.Result runScan(String kind, String host, IHttpRequestResponse seed, boolean writes, ChatTool.Progress p) throws Exception {
+    private ChatTool.Result runScan(String kind, String host, IHttpRequestResponse seed, boolean writes, Conversation c, ChatTool.Progress p) throws Exception {
         ScanLog l = new ScanLog(p);
         String id = "scan" + (++scanSeq);
         List<Finding> found = new ArrayList<>();
-        String head;
+        String head, after = "";
         if (kind.equals("identities")) {
             List<MultiSessionTester.UserSession> r = roles(host, seed, true, l);
             head = "usable identities: " + roleNames(r);
         } else if (kind.equals("crawl")) {
             burp.recon.SessionCrawler.Outcome o = x.ops.crawl(seed, roles(host, seed, false, l), l);
-            head = o == null ? "nothing was crawled" : o.requests + " requests as " + o.identities + " identities, new addresses: " + o.found;
+            head = o == null ? "nothing was crawled" : o.requests + " requests as " + o.identities + " identities, " + o.found.size() + " addresses answered";
+            if (o != null) after = relatedNote(o.related) + known(host, c, p);
         } else if (kind.equals("javascript")) {
             ScanManager.JsOutcome o = x.ops.analyzeJavaScript(seed, l);
             head = o == null ? "no scripts" : o.scripts + " scripts, " + o.newApiEndpoints + " API endpoints not seen before, " + o.verified + " verified";
+            if (o != null && o.verified > 0) after = known(host, c, p);
             if (o != null && o.surfaced != null) found.addAll(o.surfaced);
         } else if (kind.equals("matrix")) {
             List<IHttpRequestResponse> t = x.ops.selectTargets(seed);
@@ -1139,8 +1206,14 @@ public final class BurpChatEnv implements Conversation.Env {
             b.append("\n- ").append(f.getEffectiveSeverity()).append(' ').append(f.getType()).append(" @ ").append(safe(f.getAffectedUrl()))
                     .append(f.isForReview() ? " (needs review)" : " (verified)");
         }
-        b.append("\nlog:\n").append(safe(l.tail()));
+        b.append(after).append("\nlog:\n").append(safe(l.tail()));
         return ChatTool.Result.filed(b.toString(), I18n.t("chat.r.scan", found.size()), id, found);
+    }
+
+    /** The endpoints themselves with their ids, not only how many: a model told a number makes up the names. */
+    private String known(String host, Conversation c, ChatTool.Progress p) {
+        Listing l = sitemap(new JSONObject().put("host", host), c, p);
+        return l.lines.isEmpty() ? "" : "\nendpoints known now (any other address is a guess):\n" + page(l, 0, "").forModel.trim();
     }
 
     private List<MultiSessionTester.UserSession> roles(String host, IHttpRequestResponse seed, boolean fresh, StageListener l) {
@@ -1186,15 +1259,23 @@ public final class BurpChatEnv implements Conversation.Env {
         };
     }
 
-    private static ChatTool.Call look(String title, Runner r) { return call(ChatTool.Risk.NONE, title, "", r); }
+    private static ChatTool.Call look(String title, Runner r) { return call(ChatTool.Risk.NONE, title, "", "", r); }
 
-    private static ChatTool.Call call(final ChatTool.Risk risk, final String title, final String preview, final Runner r) {
+    private static ChatTool.Call call(final ChatTool.Risk risk, final String title, final String logged, final String preview, final Runner r) {
         return new ChatTool.Call() {
             @Override public ChatTool.Risk risk() { return risk; }
             @Override public String title() { return title; }
+            @Override public String logged() { return logged; }
             @Override public String preview() { return preview; }
             @Override public ChatTool.Result run(ChatTool.Progress p) throws Exception { return r.run(p); }
         };
+    }
+
+    /** Host and path, for the log. A query can hold anything, quotes included, so it ends at the first "?". */
+    private static String address(IHttpService svc, String target) {
+        String t = target == null ? "" : target;
+        int q = t.indexOf('?');
+        return label(svc) + (q < 0 ? t : t.substring(0, q) + "?…");
     }
 
     private static void need(JSONObject a, String key) throws ChatTool.Refused {

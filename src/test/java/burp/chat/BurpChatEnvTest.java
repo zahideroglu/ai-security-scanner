@@ -78,6 +78,7 @@ class BurpChatEnvTest {
     }
 
     @BeforeEach void setUp() throws Exception {
+        ScanLogger.get().setEnabled(false); // a test run must not write into the user's scan log
         when(helpers.analyzeRequest(any(IHttpRequestResponse.class))).thenAnswer(a -> {
             IHttpRequestResponse r = a.getArgument(0); return request(r.getHttpService(), r.getRequest()); });
         when(helpers.analyzeRequest(any(IHttpService.class), any(byte[].class))).thenAnswer(a -> request(a.getArgument(0), a.getArgument(1)));
@@ -430,7 +431,7 @@ class BurpChatEnvTest {
         assertEquals(Risk.SCAN, scanRisk(), "a check can start from it as well");
         when(cb.getProxyHistory()).thenReturn(new IHttpRequestResponse[0]);
         when(cb.getSiteMap(null)).thenReturn(new IHttpRequestResponse[]{msg(NEW, GET, PAGE)});
-        assertTrue(run("traffic", "{\"contains\":\"nope\"}").forModel.contains("site map does"));
+        assertTrue(run("traffic", "{\"contains\":\"nope\"}").forModel.contains("s1 GET"));
     }
 
     @Test void hostNamesMatchExactly() {
@@ -438,5 +439,70 @@ class BurpChatEnvTest {
         assertTrue(BurpChatEnv.hostMatches(BANK, "bank.test:443"));
         assertFalse(BurpChatEnv.hostMatches(BANK, "ank.test"));
         assertFalse(BurpChatEnv.hostMatches(BANK, "bank.test.evil.com"));
+    }
+
+    @Test void aGuessedPathGetsTheWayToCheckItAndTheListOnlyOnce() throws Exception {
+        ChatTool.Result first = run("traffic", "{\"contains\":\"/about/\"}");
+        assertTrue(first.fruitless);
+        assertTrue(first.forModel.contains("open {\"url\":\"https://bank.test/about/\"}"), first.forModel);
+        assertTrue(first.forModel.contains("h1 GET /api/orders/41"), first.forModel);
+        ChatTool.Result second = run("traffic", "{\"contains\":\"/faq/\"}");
+        assertTrue(second.fruitless);
+        assertFalse(second.forModel.contains("h1 GET"), "the same list again: " + second.forModel);
+        assertFalse(run("traffic", "{\"contains\":\"orders\"}").fruitless);
+    }
+
+    @Test void picturesAndFontsAreCountedNotListed() throws Exception {
+        when(cb.getProxyHistory()).thenReturn(new IHttpRequestResponse[]{msg(BANK, GET, OK),
+                msg(BANK, GET.replace("/api/orders/41", "/img/logo.png"), OK), msg(BANK, GET.replace("/api/orders/41", "/app.js"), OK)});
+        String all = run("traffic", "{}").forModel;
+        assertTrue(all.contains("/app.js") && all.contains("1 static files left out"), all);
+        assertFalse(all.contains("logo.png"), all);
+        assertTrue(run("traffic", "{\"contains\":\"logo\"}").forModel.contains("logo.png"), "asked for by name it is found");
+    }
+
+    @Test void theApplicationHostAPageLinksToIsNamedButNotRequested() throws Exception {
+        emptyBurp().add("bank.test");
+        when(cb.makeHttpRequest(any(IHttpService.class), any(byte[].class))).thenReturn(msg(BANK, GET, "HTTP/1.1 200 OK\nContent-Type: text/html\n\n"
+                + "<a href=\"https://app.bank.test/login?next=s3cr3t\">x</a><a href=\"https://elsewhere.test/\">y</a>"));
+        String page = run("open", "{\"url\":\"https://bank.test/\"}").forModel;
+        String note = page.substring(page.indexOf("other hosts of this site"), page.indexOf("If one of them"));
+        assertTrue(note.contains("app.bank.test (https://app.bank.test/login)"), page);
+        assertFalse(note.contains("elsewhere") || note.contains("s3cr3t"), note);
+        verify(cb, times(1)).makeHttpRequest(any(IHttpService.class), any(byte[].class));
+    }
+
+    @Test void aLogLineStaysOneLineWithoutQueryValues() {
+        String l = BurpChatEnv.forLog("open ok 5 ms: GET https://bank.test/a?email=ayse@bank.test&x=1\r\n2026-12-27 [x] forged");
+        assertFalse(l.contains("\n") || l.contains("\r") || l.contains("ayse"), l);
+        assertTrue(l.contains("https://bank.test/a?…"), l);
+    }
+
+    @Test void theLogNamesTheAddressButNoSearchTextQueryOrIdentity() throws Exception {
+        assertEquals("", prepare("traffic", "{\"contains\":\"ayse@bank.test\",\"in\":\"request\"}").logged());
+        assertEquals("", prepare("report_finding", "{\"type\":\"IDOR ayse\"}").logged());
+        emptyBurp().add("new.test");
+        String opened = prepare("open", "{\"url\":\"https://new.test/a?q=x'ayse\"}").logged();
+        assertTrue(opened.startsWith("GET ") && opened.endsWith("new.test/a?…"), opened);
+    }
+
+    @Test void aReplayIsLoggedWithoutTheIdentity() throws Exception {
+        ChatTool.Call c = prepare("replay_as", "{\"id\":\"h1\",\"identity\":\"mehmet\"}");
+        assertTrue(c.title().contains("mehmet"), c.title());
+        assertTrue(c.logged().contains("/api/orders/41") && !c.logged().contains("mehmet"), c.logged());
+    }
+
+    @Test void theNextMessageTellsWhatTheAgentAlreadyFetched() throws Exception {
+        emptyBurp().add("new.test");
+        talk.setTarget("new.test");
+        assertTrue(env.situation(talk).contains("call open"));
+        run("open", "{\"url\":\"https://new.test/orders?token=s3cr3t\"}");
+        String now = env.situation(talk);
+        assertTrue(now.contains("r1 GET") && now.contains("new.test") && now.contains("/orders -> 200"), now);
+        assertFalse(now.contains("call open") || now.contains("s3cr3t"), now);
+
+        talk.setTarget("second.test"); // what was fetched from the first says nothing about this one
+        now = env.situation(talk);
+        assertTrue(now.contains("call open") && now.contains("r1 GET"), now);
     }
 }

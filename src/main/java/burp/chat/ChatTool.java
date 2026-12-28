@@ -41,6 +41,11 @@ public interface ChatTool {
         String title();
         /** Exactly what would be sent or done, for the approval card. May be empty. */
         String preview();
+        /**
+         * The address this goes to, for the plain-text log; empty: only the tool's name is logged. Never what the
+         * model or the user wrote, nor who is signed in. The title can hold both, so it is not used for this.
+         */
+        default String logged() { return ""; }
         Result run(Progress progress) throws Exception;
     }
 
@@ -69,8 +74,17 @@ public interface ChatTool {
         /** Findings this call filed; never null. */
         public final java.util.List<burp.Finding> findings;
 
+        /** A look-up that found nothing: many of these in a row mean the agent is guessing. */
+        public final boolean fruitless;
+
         private Result(String forModel, String summary, String id, byte[] request, byte[] response,
                        java.util.List<burp.Finding> findings) {
+            this(forModel, summary, id, request, response, findings, false);
+        }
+
+        private Result(String forModel, String summary, String id, byte[] request, byte[] response,
+                       java.util.List<burp.Finding> findings, boolean fruitless) {
+            this.fruitless = fruitless;
             this.forModel = forModel == null ? "" : forModel;
             this.summary = summary == null ? "" : summary;
             this.id = id;
@@ -81,6 +95,9 @@ public interface ChatTool {
 
         public static Result text(String forModel, String summary) {
             return new Result(forModel, summary, null, null, null, null);
+        }
+        public static Result nothing(String forModel, String summary) {
+            return new Result(forModel, summary, null, null, null, null, true);
         }
         /** A result without one exchange behind it (a comparison, a scan) that can still be cited as {@code id}. */
         public static Result named(String forModel, String summary, String id) {

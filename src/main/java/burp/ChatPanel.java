@@ -118,6 +118,11 @@ public class ChatPanel extends JPanel {
     private PlainLabel hint;
     private String hintOnce;
     private EmptyView emptyView;
+    /** Above the message box, so that it is in sight wherever the conversation is scrolled to. */
+    private Row statusRow;
+    private JLabel statusMark;
+    private PlainLabel statusText;
+    private AbstractButton goOnBtn;
     /** True while the screen sets its own controls: their events are not the user's. */
     private boolean syncing;
     /** The message being written while there is no task yet. */
@@ -150,7 +155,7 @@ public class ChatPanel extends JPanel {
         this.host = host;
         setLayout(new BorderLayout());
         clock = new Timer(1000, e -> {
-            if (current != null && current.feed != null) current.feed.working.tick(current.c);
+            renderStatus();
         });
         buildUi();
         refreshChoices();
@@ -605,6 +610,18 @@ public class ChatPanel extends JPanel {
         });
         jumpBtn.setVisible(false);
 
+        statusMark = new JLabel(new Mark(Mark.Kind.RUNNING));
+        statusText = new PlainLabel(" ");
+        goOnBtn = link("chat.ui.goon", () -> {
+            if (current == null || aiProblem != null) return;
+            current.stick = true;
+            current.c.submit(I18n.t("chat.ui.goon.msg"));
+            render();
+        });
+        statusRow = new Row(8, statusMark, statusText, goOnBtn);
+        statusRow.setBorder(new EmptyBorder(4, 2, 8, 0));
+        statusRow.setVisible(false);
+
         problemText = new PlainLabel(" ");
         problemText.setForeground(warnInk());
         problemRow = new Row(10, new JLabel(new Mark(Mark.Kind.WAITING)), problemText,
@@ -708,6 +725,7 @@ public class ChatPanel extends JPanel {
         // The feed gives up a scroll bar's width on the right; the same here keeps both columns in line.
         composer.setBorder(new EmptyBorder(6, 20, 12, 20 + new JScrollBar().getPreferredSize().width));
         composer.add(jumpBtn);
+        composer.add(statusRow);
         composer.add(problemRow);
         composer.add(queueBox);
         composer.add(slashBox);
@@ -762,6 +780,7 @@ public class ChatPanel extends JPanel {
         renderQueue();
         renderControls();
         renderSendState();
+        renderStatus();
         composer.revalidate();
         composer.repaint();
     }
@@ -803,7 +822,6 @@ public class ChatPanel extends JPanel {
             if (p.stopping >= 0 && (p.c.state() == Conversation.State.IDLE || lastUser(entries) != p.stopping)) {
                 p.stopping = -1;
             }
-            p.feed.working.tick(p.c);
         }
         if (want.getParent() != centre) {
             Component old = ((BorderLayout) centre.getLayout()).getLayoutComponent(BorderLayout.CENTER);
@@ -812,7 +830,7 @@ public class ChatPanel extends JPanel {
             centre.revalidate();
             centre.repaint();
         }
-        boolean live = p != null && p.feed != null && p.feed.working.isVisible();
+        boolean live = p != null && p.c.state() != Conversation.State.IDLE;
         if (live && !clock.isRunning()) clock.start();
         if (!live) clock.stop();
         if (p != null && p.stick) p.missed = false;
@@ -929,6 +947,50 @@ public class ChatPanel extends JPanel {
         problemRow.setBorder(new EmptyBorder(2, 0, 8, 0));
     }
 
+    /** Is it working, waiting for the user, or done? And how long did it take. Also called every second. */
+    private void renderStatus() {
+        Page p = current;
+        Conversation.Run r = p == null ? null : p.c.run();
+        Conversation.State state = p == null ? Conversation.State.IDLE : p.c.state();
+        Mark.Kind mark;
+        String text;
+        Color ink = ColorScheme.TEXT_SECONDARY;
+        boolean goOn = false;
+        if (r == null || (state == Conversation.State.IDLE && (r.end == null || r.steps == 0 && r.end == Conversation.End.DONE))) {
+            statusRow.setVisible(false);
+            return;
+        }
+        if (state == Conversation.State.WAITING) {
+            mark = Mark.Kind.WAITING;
+            text = I18n.t("chat.ui.status.waiting");
+            ink = warnInk();
+        } else if (state == Conversation.State.RUNNING) {
+            mark = Mark.Kind.RUNNING;
+            ink = ColorScheme.TEXT_PRIMARY;
+            String now = I18n.t("chat.ui.status.tool");
+            if (p.stopping >= 0) now = I18n.t("chat.ui.stopping");
+            else if (r.thinkingMs >= 0) now = I18n.t("chat.ui.status.model", r.thinkingMs / 1000);
+            text = I18n.t("chat.ui.status.running", r.steps + 1, time(r.elapsedMs), now);
+        } else {
+            mark = r.end == Conversation.End.DONE ? Mark.Kind.OK : r.end == Conversation.End.FAILED ? Mark.Kind.FAILED : Mark.Kind.CANCELLED;
+            goOn = r.end == Conversation.End.LIMIT || r.end == Conversation.End.STUCK;
+            text = I18n.t("chat.ui.status." + r.end.name().toLowerCase(Locale.ROOT)) + " · "
+                    + I18n.t("chat.ui.status.took", r.steps, time(r.elapsedMs), time(r.modelMs));
+        }
+        statusMark.setIcon(new Mark(mark));
+        statusText.setText(text);
+        statusText.setToolTipText(text);
+        statusText.setForeground(ink);
+        goOnBtn.setVisible(goOn);
+        statusRow.setVisible(true);
+        composer.revalidate();
+    }
+
+    private static String time(long ms) {
+        long s = Math.max(0, ms) / 1000;
+        return s < 60 ? I18n.t("chat.ui.time.s", s) : I18n.t("chat.ui.time.m", s / 60, s % 60);
+    }
+
     private void renderSendState() {
         boolean busy = current != null && current.c.state() != Conversation.State.IDLE;
         sendBtn.setText(I18n.t(busy ? "chat.ui.enqueue" : "chat.ui.send"));
@@ -976,12 +1038,10 @@ public class ChatPanel extends JPanel {
         private final Page page;
         private final Map<Long, View> views = new HashMap<>();
         private final Map<Long, GroupView> groups = new HashMap<>();
-        final WorkingView working;
 
         Feed(Page page) {
             super(0, COLUMN);
             this.page = page;
-            working = new WorkingView(page);
             setOpaque(false);
             setBorder(new EmptyBorder(10, 20, 14, 20));
         }
@@ -1016,7 +1076,6 @@ public class ChatPanel extends JPanel {
                 }
                 i = end;
             }
-            want.add(working);
 
             // Remove, then insert: a component that stays is never taken out, so it keeps focus and caret.
             Set<Component> keep = new HashSet<>(want);
@@ -1379,36 +1438,6 @@ public class ChatPanel extends JPanel {
             where.setText(f == null ? " " : oneLine(TaskPanel.pathOf(f.getAffectedUrl())));
             String d = shown(e.text, false);
             text.set(d.length() > 500 ? d.substring(0, 500) + "…" : d); // all of it is in Findings
-        }
-    }
-
-    /** What is going on while nothing else in the feed says so. */
-    private final class WorkingView extends Stack {
-        private final Page page;
-        private final PlainLabel text = new PlainLabel(" ");
-
-        WorkingView(Page page) {
-            super(0, 0);
-            this.page = page;
-            JLabel mark = markLabel();
-            mark.setIcon(new Mark(Mark.Kind.RUNNING));
-            text.setForeground(ColorScheme.TEXT_SECONDARY);
-            setBorder(new EmptyBorder(6, 0, 6, 0));
-            add(new Row(0, mark, text, null));
-            setVisible(false);
-        }
-
-        void tick(Conversation c) {
-            boolean toolRuns = false;
-            List<Entry> es = c.entries();
-            for (int i = es.size() - 1; i >= 0 && !toolRuns; i--) toolRuns = es.get(i).state == Entry.State.RUNNING;
-            boolean on = c.state() == Conversation.State.RUNNING && !toolRuns;
-            text.setText(page.stopping >= 0 ? I18n.t("chat.ui.stopping")
-                    : I18n.t("chat.ui.working", Math.max(0, (System.currentTimeMillis() - c.updatedAt()) / 1000)));
-            if (on != isVisible()) {
-                setVisible(on);
-                revalidate();
-            }
         }
     }
 

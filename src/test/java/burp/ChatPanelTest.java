@@ -85,6 +85,7 @@ class ChatPanelTest {
                         @Override public String preview() { return "PUT /limits HTTP/1.1\r\n\r\namount=1\u202E9"; }
                         @Override public Result run(Progress p) {
                             runs.incrementAndGet();
+                            if (a.optBoolean("empty")) return Result.nothing("nothing matches", "yok");
                             return Result.exchange("ok", "200", "r1", "GET /one HTTP/1.1".getBytes(), "HTTP/1.1 200 OK".getBytes());
                         }
                     };
@@ -229,13 +230,13 @@ class ChatPanelTest {
 
     @Test
     void aMessageStartsATaskAndTheAnswerIsShown() throws Exception {
-        Talk t = new Talk("Merhaba, başlıyorum.");
+        Talk t = new Talk("Merhaba, hazırım.");
         open(new FakeHost(t));
         assertTrue(shows(I18n.t("chat.ui.empty.title")));
         assertFalse(button("chat.ui.send").isEnabled(), "nothing written yet");
 
         write("hedefi haritala");
-        untilShown("Merhaba, başlıyorum.");
+        untilShown("Merhaba, hazırım.");
         assertEquals(Collections.singletonList(t.c), panel.conversations());
         assertEquals("hedefi haritala", t.asked.get(0));
         edt(() -> {
@@ -607,5 +608,56 @@ class ChatPanelTest {
         open(new FakeHost());
         edt(() -> panel.setKeepNote("şifreli saklanır", false));
         edt(() -> { assertTrue(shows("şifreli saklanır")); panel.applyLanguage(); assertTrue(shows("şifreli saklanır")); });
+    }
+
+    // ------------------------------------------------------------------ is it working or done
+
+    @Test
+    void theScreenSaysWhetherItWorksWaitsOrIsDone() throws Exception {
+        Talk t = new Talk();
+        open(new FakeHost(t));
+        assertFalse(shows("Çalışıyor"));
+        write("bak");
+        untilShown("Çalışıyor · 1. adım");
+        edt(() -> assertTrue(shows("model yanıtlıyor")));
+        t.replies.add(WRITE);
+        untilShown(I18n.t("chat.ui.status.waiting"));
+        press("chat.ui.approval.no");
+        untilShown("Çalışıyor · 2. adım");
+        t.replies.add("Yazma denenmedi.");
+        untilShown("Bitti, sıra sende · 2 adım");
+        edt(() -> {
+            assertFalse(shows("Çalışıyor"));
+            assertTrue(buttons("chat.ui.goon").isEmpty(), "nothing to go on with");
+        });
+        paint();
+    }
+
+    @Test
+    void atTheStepLimitOnePressGoesOn() throws Exception {
+        Talk t = new Talk();
+        for (int i = 0; i < 40; i++) t.replies.add("{\"say\":\"\",\"calls\":[{\"tool\":\"probe\",\"args\":{\"risk\":\"READ\",\"n\":" + i + "}}]}");
+        t.replies.add("Özet.");
+        open(new FakeHost(t));
+        write("bak");
+        untilShown(I18n.t("chat.ui.status.limit"));
+        press("chat.ui.goon");
+        until(() -> t.asked.get(t.asked.size() - 1).contains("devam et"));
+        t.replies.add("Bitti.");
+        untilShown(I18n.t("chat.ui.status.done"));
+    }
+
+    @Test
+    void searchesThatFoundNothingAreNotShownAsDone() throws Exception {
+        Talk t = new Talk();
+        for (int i = 0; i < 6; i++) t.replies.add("{\"say\":\"\",\"calls\":[{\"tool\":\"probe\",\"args\":{\"risk\":\"NONE\",\"empty\":true,\"n\":" + i + "}}]}");
+        t.replies.add("Özet.");
+        open(new FakeHost(t));
+        write("bak");
+        untilShown(I18n.t("chat.ui.status.stuck"));
+        edt(() -> {
+            assertFalse(shows(I18n.t("chat.ui.status.done")));
+            assertEquals(1, buttons("chat.ui.goon").size());
+        });
     }
 }
