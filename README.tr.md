@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.2-blue.svg)
+![Version](https://img.shields.io/badge/version-2.3-blue.svg)
 ![Java](https://img.shields.io/badge/Java-8-orange.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Burp Suite](https://img.shields.io/badge/Burp%20Suite-Compatible-red.svg)
@@ -30,7 +30,12 @@ Burp AT bilgileri PortSwigger'ın Aralık 2026 belgelerinden alınmıştır. App
 
 **AppSecHunter**, hızlı ve deterministik bir OWASP tarama motorunu; triyaj, hakemlik (adjudication), erişim-kontrol matrisi ve yerleşik bir güvenlik asistanı için tam bir **ajan-tabanlı AI katmanıyla** birleştiren bir Burp Suite eklentisidir. **Bulut** (OpenAI-uyumlu) veya **yerel** AI modelleriyle (Ollama / LM Studio / llama.cpp) çalışır — böylece trafiğiniz makinenizden çıkmayabilir.
 
-### 🆕 v2.2 ile gelenler
+### 🆕 v2.3 ile gelenler
+- **Güvenlik düzeltmesi, v2.2 ve öncesini güncelleyin:** bir tarama, başka bir siteye ait kayıtlı hesaplarla giriş yapıp oturumlarını hedefe gönderebiliyordu. Hesap artık yalnız kendi sitesinde kullanılır; başka bir adreste kullanmak için önce sana sorulur.
+- **Adresten başlama:** siteyi yazman yeter, önce Proxy trafiği gerekmez.
+- **Görev ne yaptığını gösterir:** adım, geçen süre, onay bekliyor, bitti. **Durdur** giriş işlemlerini de keser.
+
+### v2.2 ile gelenler
 - **Görev sekmesi artık bir sohbet:** ne test edileceğini yazarsın; ajan site haritasını, Proxy geçmişini, Repeater'ı ve hazır kontrolleri kullanır, riskli istekleri göndermeden önce tam halini gösterip sorar. Proxy boşken de başlar: "example.com test et" yazman yeter, ilk sayfayı ajan açar (kapsam dışıysa önce sorar). Mesaj kutusunun üstündeki satır çalıştığını, onay beklediğini ya da bittiğini ve sürenin ne kadarının modele gittiğini gösterir.
 - **Görevler Burp yeniden açılınca geri gelir:** proje başına, şifreli (macOS). Hiçbir şey kendiliğinden çalışmaz, eski onaylar geçmez, 90 gün kullanılmayan görev silinir.
 - **JavaScript analizi ve oturumlu gezinti:** arayüzde görünmeyen API uçlarını, gömülü sırları ve source map'leri bulur.
@@ -48,7 +53,7 @@ Araç, Burp'ün kendi tarayıcısının **iyi yapamadığı** alana odaklanır: 
 Bu, ölçülmüş bir ürün değil, çalışan bir araştırma aracıdır.
 
 - **Doğrulanan:** JDK 8 ile derlenir; birim testleri (`./gradlew test`, JDK 12) saf karar mantığını kapsar (hangi HTTP metodunun gönderilebileceği, WAF devre-kesicisi, erişim-kontrol kapısı, oturum/giriş sayfası tespiti, Türkçe yerel ayar dahil sınıflandırma, "farklı hesap" kanıtı, kimlik bilgisi redaksiyonu).
-- **Doğrulanmayan:** **Tespit kalitesi ölçülmedi.** [`docs/benchmark.md`](docs/benchmark.md) bir puan kartı tanımlar ama koşu geçmişi boştur; precision/recall rakamı yoktur. Her bulguyu doğrulanması gereken bir ipucu olarak ele alın. v2.2 yalnız yalıtılmış bir Burp Suite Community 2023.3.3'te, küçük deneme sunucularına karşı denendi; Burp Suite Professional'da ve gerçek bir uygulamada denenmedi.
+- **Doğrulanmayan:** **Tespit kalitesi ölçülmedi.** [`docs/benchmark.md`](docs/benchmark.md) bir puan kartı tanımlar ama koşu geçmişi boştur; precision/recall rakamı yoktur. Her bulguyu doğrulanması gereken bir ipucu olarak ele alın. Canlı kullanım sınırlı: v2.2, Burp Suite Community 2023.3.3'te küçük deneme sunucularına karşı denendi; v2.3, Burp Suite Professional'da tek bir gerçek web uygulamasında kısa süre, salt okunur ve oturum açmadan denendi. Canlıda denenmeyenler: baştan sona Tam Tarama, orada oturum açmış iki hesapla tarama ve Burp yeniden başlayınca görevlerin gerçek macOS Anahtar Zinciri'yle geri gelmesi.
 - **Bilinen sınırlar:** tek-kimlik IDOR yalnız sayısal id değiştirir ve adayı ancak AI onayından sonra raporlar; çapraz-sahip BOLA bir bulguyu ancak iki kimliğin farklı hesap olduğu kanıtlanınca kesinleştirir (pratikte en az iki hesabın login profili gerekir); POST ile okuma yapan API'ler yalnız test-ortamı onayıyla test edilir; çıplak 403 ile engelleyen bir WAF devre-kesici tarafından fark edilmez; sırlar yalnız bulut sağlayıcılarına giden istemlerde maskelenir; küçük yerel modeller (8B) ekili bir açığı bazı denemelerde kaçırıyor; token ya da maliyet kotası yok. Ayrıntı: [README.md](README.md#-status-and-limitations).
 
 ---
@@ -92,7 +97,7 @@ Deterministik modüller (opt-in katman): IDOR (A01, yalnız sayısal id), Access
 # JAVA_HOME gerçek bir JDK 8'i göstermeli (sistem JRE'si değil)
 export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk1.8.0_241.jdk/Contents/Home
 ./gradlew clean jar
-# Çıktı: build/libs/appsechunter-2.2.jar
+# Çıktı: build/libs/appsechunter-2.3.jar
 ```
 
 **Burp'e yükleme:** Extensions → Installed → Add → Extension type: Java → jar'ı seçin.
